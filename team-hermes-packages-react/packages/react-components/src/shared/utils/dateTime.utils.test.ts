@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test'
 
-import { isWithinLastHours, timeAgo } from '@/shared/utils/dateTime.utils'
+import { formatDate, isWithinLastHours, timeAgo } from '@/shared/utils/dateTime.utils'
 
 describe('isWithinLastHours', () => {
   beforeEach(() => {
@@ -41,5 +41,11 @@ describe('timeAgo', () => {
 
   it('handles dates with an explicit timezone suffix', () => {
     expect(timeAgo('2026-06-11T11:30:00Z')).toBe('30 minutes ago')
+  })
+})
+
+describe('formatDate', () => {
+  it('renders empty inputs as empty strings', () => {
+    expect(formatDate(null)).toBe('')
   })
 })
