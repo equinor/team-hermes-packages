@@ -1,5 +1,18 @@
 # Changelog
 
+## [1.14.0](https://github.com/equinor/team-hermes-packages/compare/team-hermes-packages-react-v1.13.0...team-hermes-packages-react-v1.14.0) (2026-11-30)
+
+
+### Features
+
+* **react-components:** add hideCountsFor and facetStatsLabels to FacetSidebar ([30f1222](https://github.com/equinor/team-hermes-packages/commit/30f1222c024431552286e936dee9f0afa896cded))
+
+
+### Bug Fixes
+
+* **data-grid:** Render empty input as an empty string instead of `1970-01-01` ([78320a2](https://github.com/equinor/team-hermes-packages/commit/78320a29c152504a2e06568433914e3e83bb7ac3))
+* **react:** link NavBar logo and name to home ([25271cc](https://github.com/equinor/team-hermes-packages/commit/25271cc101e84e38b3cbb8a9d205a5f58d2c8347))
+
 ## [1.13.0](https://github.com/equinor/team-hermes-packages/compare/team-hermes-packages-react-v1.12.0...team-hermes-packages-react-v1.13.0) (2026-11-26)
 
 
