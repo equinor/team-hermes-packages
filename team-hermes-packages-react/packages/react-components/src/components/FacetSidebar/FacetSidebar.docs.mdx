@@ -48,12 +48,28 @@ const rangeFiltering = useRangeFilters({ onFilterChange: resetPage })
 - `pinnedFacets?: string[]`: keys that cannot be removed.
 - `facetUnits?: Record<string, string | undefined>`: unit labels for range inputs, keyed by the output of `parseFacetLabel`.
 - `parseFacetLabel?: (key: string) => string`: key to display label. Defaults to the key.
+- `hideCountsFor?: string[]`: facet keys whose values are listed without counts, for example identifiers where every count is one. Only affects term facets; range facets keep their histogram.
+- `facetStatsLabels?: Record<string, string>`: small secondary text shown in a facet's header next to its title, keyed by facet key (not the parsed label). It sits inside the header button, so screen readers announce it with the title.
 
 ## Label parsing
 
 Pass `parseFacetLabel` to turn a key into a display label, for example to strip a prefix. It is used for section headers, filter chips, the picker and the unit lookup.
 
 <Canvas of={FacetSidebarStories.WithLabelParser} />
+
+## Counts and header labels
+
+Use `hideCountsFor` when a facet's counts carry no information, and `facetStatsLabels` to say what the counts mean when it isn't obvious. Here the well values have no counts, and the formation header says what its counts measure.
+
+```tsx
+<FacetSidebar
+  {...props}
+  hideCountsFor={['well']}
+  facetStatsLabels={{ 'categorical_measurements.formation': 'sample counts' }}
+/>
+```
+
+<Canvas of={FacetSidebarStories.WithCountOptions} />
 
 ## Loading
 

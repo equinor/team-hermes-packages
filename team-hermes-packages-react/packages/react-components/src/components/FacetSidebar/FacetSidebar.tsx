@@ -31,6 +31,10 @@ export type FacetSidebarProps = {
   facetUnits?: Record<string, string | undefined>
   /** Maps a facet key to its display label (headers, chips, picker, unit lookup). Defaults to the key. */
   parseFacetLabel?: (key: string) => string
+  /** Facet keys whose values are listed without counts, e.g. identifiers where every count is one. Term facets only. */
+  hideCountsFor?: string[]
+  /** Small header text per facet key, shown next to the title (SidebarFacet's `statsLabel`). */
+  facetStatsLabels?: Record<string, string>
 }
 
 /**
@@ -49,6 +53,8 @@ export function FacetSidebar({
   pinnedFacets = [],
   facetUnits = {},
   parseFacetLabel = (key) => key,
+  hideCountsFor = [],
+  facetStatsLabels = {},
 }: FacetSidebarProps) {
   const { termFilters, toggleTermFilterValue, addTermFilters, removeTermFilter, setTermFilters } = termFiltering
   const { rangeFilters, toggleRange, addRangeFilters, removeRangeFilter, setRangeFilters } = rangeFiltering
@@ -152,6 +158,8 @@ export function FacetSidebar({
               onToggle={(value) => toggleTermFilterValue(key, value)}
               range={Object.hasOwn(rangeFilters, key) ? rangeFilters[key] : undefined}
               onRangeChange={toggleRange}
+              statsLabel={Object.hasOwn(facetStatsLabels, key) ? facetStatsLabels[key] : undefined}
+              hideCounts={hideCountsFor.includes(key)}
             />
           ))}
         </Accordion.Root>

@@ -122,3 +122,13 @@ export const WithLabelParser: Story = {
 export const Loading: Story = {
   args: { facets: [], isFetching: true },
 }
+
+export const WithCountOptions: Story = {
+  args: {
+    parseFacetLabel: strip,
+    facetUnits: { porosity: '%' },
+    enabledFacets: ['well', 'categorical_measurements.formation', 'numeric_measurements.porosity'],
+    hideCountsFor: ['well'],
+    facetStatsLabels: { 'categorical_measurements.formation': 'sample counts' },
+  },
+}

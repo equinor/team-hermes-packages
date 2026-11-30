@@ -16,6 +16,7 @@ A facet filter listing selectable terms with result counts, built from [FacetOpt
 - The component is controlled: pass `selectedValues` and update them in `onToggle`.
 - Only the first 8 terms are shown; a "Show N more" button reveals the rest.
 - When there are more than 8 terms a search field appears. While searching, selected terms are listed first and "Show more" is hidden.
+- Pass `hideCounts` to list the terms without their counts, for example when every count is one.
 
 ```tsx
 import { TermFilter } from '@team-hermes/react-components'
@@ -36,6 +37,10 @@ import { TermFilter } from '@team-hermes/react-components'
 Shows the search field and the "Show more" toggle.
 
 <Canvas of={TermFilterStories.ManyTerms} />
+
+### Without counts
+
+<Canvas of={TermFilterStories.WithoutCounts} />
 
 ## Props
 
