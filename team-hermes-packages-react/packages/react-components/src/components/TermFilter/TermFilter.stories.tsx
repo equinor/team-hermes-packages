@@ -46,6 +46,7 @@ const meta: Meta<typeof TermFilter> = {
     buckets: { description: 'Available terms with result counts.', control: 'object' },
     selectedValues: { description: 'Currently selected values.', control: 'object' },
     onToggle: { description: 'Called with the value when an option is toggled.', control: false },
+    hideCounts: { description: 'Lists the terms without their counts.', control: 'boolean' },
   },
 }
 
@@ -80,4 +81,12 @@ export const ManyTerms: Story = {
     return <TermFilter {...args} selectedValues={selected} onToggle={toggle} />
   },
   args: { buckets: manyBuckets, selectedValues: ['XRD'] },
+}
+
+export const WithoutCounts: Story = {
+  render: (args) => {
+    const [selected, toggle] = useToggle(args.selectedValues)
+    return <TermFilter {...args} selectedValues={selected} onToggle={toggle} />
+  },
+  args: { hideCounts: true },
 }

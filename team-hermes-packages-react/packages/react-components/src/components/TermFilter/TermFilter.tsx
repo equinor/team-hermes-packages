@@ -18,13 +18,15 @@ export type TermFilterProps = {
   selectedValues: string[]
   /** Called with the term value when the user toggles an option. */
   onToggle: (value: string) => void
+  /** Lists the terms without their counts, e.g. for identifiers where every count is one. */
+  hideCounts?: boolean
 }
 
 /**
  * List of selectable terms for a facet. Shows the first 8 terms with a "show more" toggle,
  * and a search field when there are more terms than that. Selected terms stay on top while searching.
  */
-export function TermFilter({ label, buckets, selectedValues, onToggle }: TermFilterProps) {
+export function TermFilter({ label, buckets, selectedValues, onToggle, hideCounts = false }: TermFilterProps) {
   const [showAll, setShowAll] = useState(false)
   const [searchTerm, setSearchTerm] = useState('')
 
@@ -59,7 +61,7 @@ export function TermFilter({ label, buckets, selectedValues, onToggle }: TermFil
           <FacetOption
             key={bucket.value}
             label={bucket.value}
-            count={bucket.count}
+            count={hideCounts ? undefined : bucket.count}
             checked={selectedValues.includes(bucket.value)}
             onChange={() => onToggle(bucket.value)}
           />

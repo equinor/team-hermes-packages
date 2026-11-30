@@ -24,6 +24,8 @@ export type SidebarFacetProps = {
   onToggle: (value: string) => void
   /** Optional stats label shown in the header (e.g. "1,234 values"). */
   statsLabel?: string
+  /** Lists term values without their counts. Has no effect on range facets. */
+  hideCounts?: boolean
   /** When true, highlights the border with the accent color. */
   isActive?: boolean
   /** When provided, renders a remove (×) button in the header. */
@@ -46,6 +48,7 @@ export function SidebarFacet({
   selectedValues,
   onToggle,
   statsLabel,
+  hideCounts,
   isActive,
   onRemove,
   isFetching,
@@ -79,7 +82,13 @@ export function SidebarFacet({
         />
       )}
       {facet?.kind === 'term' && !isEmpty && (
-        <TermFilter label={label} buckets={facet.buckets} selectedValues={selectedValues ?? []} onToggle={onToggle} />
+        <TermFilter
+          label={label}
+          buckets={facet.buckets}
+          selectedValues={selectedValues ?? []}
+          onToggle={onToggle}
+          hideCounts={hideCounts}
+        />
       )}
     </CollapsableSection>
   )

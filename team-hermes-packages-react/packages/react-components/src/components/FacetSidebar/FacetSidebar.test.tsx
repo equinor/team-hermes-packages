@@ -2,7 +2,7 @@ import { fireEvent, render, screen } from '@testing-library/react'
 import { withNuqsTestingAdapter } from 'nuqs/adapters/testing'
 import { describe, expect, test } from 'vite-plus/test'
 
-import { FacetSidebar } from '@/components/FacetSidebar/FacetSidebar'
+import { FacetSidebar, type FacetSidebarProps } from '@/components/FacetSidebar/FacetSidebar'
 import { useRangeFilters } from '@/hooks/useRangeFilters/useRangeFilters'
 import { useTermFilters } from '@/hooks/useTermFilters/useTermFilters'
 import type { Facet } from '@/shared/types/facet.types'
@@ -31,11 +31,22 @@ const facets: Facet[] = [
       ],
     },
   },
+  {
+    key: 'wellbore',
+    kind: 'term',
+    source: null,
+    value_type: 'string',
+    count: 1,
+    aggregated: true,
+    buckets: [{ value: 'W-1', count: 1 }],
+  },
 ]
 
 const strip = (key: string) => key.replace(/^(numeric|categorical)_measurements\./, '')
 
-function Harness({ parseFacetLabel }: { parseFacetLabel?: (key: string) => string }) {
+type HarnessProps = Pick<FacetSidebarProps, 'parseFacetLabel' | 'hideCountsFor' | 'facetStatsLabels'>
+
+function Harness(props: HarnessProps) {
   const termFiltering = useTermFilters()
   const rangeFiltering = useRangeFilters()
   return (
@@ -47,13 +58,13 @@ function Harness({ parseFacetLabel }: { parseFacetLabel?: (key: string) => strin
       enabledFacets={facets.map((f) => f.key)}
       pinnedFacets={[facets[0].key]}
       facetUnits={{ porosity: '%' }}
-      parseFacetLabel={parseFacetLabel}
+      {...props}
     />
   )
 }
 
-function renderSidebar(searchParams = '', parseFacetLabel?: (key: string) => string) {
-  return render(<Harness parseFacetLabel={parseFacetLabel} />, {
+function renderSidebar(searchParams = '', parseFacetLabel?: (key: string) => string, props: HarnessProps = {}) {
+  return render(<Harness parseFacetLabel={parseFacetLabel} {...props} />, {
     wrapper: withNuqsTestingAdapter({ searchParams, hasMemory: true }),
   })
 }
@@ -90,5 +101,31 @@ describe('FacetSidebar', () => {
     renderSidebar()
     fireEvent.click(screen.getByRole('button', { name: /Collapse all/ }))
     expect(screen.getByRole('button', { name: /Expand all/ })).toBeInTheDocument()
+  })
+
+  test('shows counts and no header labels by default', () => {
+    renderSidebar()
+    expect(screen.getByRole('checkbox', { name: /^Sandstone\s*2$/ })).toBeInTheDocument()
+    expect(screen.getByRole('checkbox', { name: /^W-1\s*1$/ })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'wellbore', expanded: true })).toBeInTheDocument()
+    expect(
+      screen.getByRole('button', { name: 'categorical_measurements.formation', expanded: true })
+    ).toBeInTheDocument()
+  })
+
+  test('hides counts only for facets in hideCountsFor', () => {
+    renderSidebar('', undefined, { hideCountsFor: ['wellbore', 'numeric_measurements.porosity'] })
+    expect(screen.getByRole('checkbox', { name: /^W-1$/ })).toBeInTheDocument()
+    expect(screen.getByRole('checkbox', { name: /^Sandstone\s*2$/ })).toBeInTheDocument()
+    expect(screen.getByLabelText('Minimum value')).toBeInTheDocument()
+  })
+
+  test('shows facetStatsLabels only in the headers of listed facets', () => {
+    renderSidebar('', undefined, { facetStatsLabels: { 'categorical_measurements.formation': 'wellbore counts' } })
+    expect(screen.getAllByText('wellbore counts')).toHaveLength(1)
+    expect(
+      screen.getByRole('button', { name: /categorical_measurements\.formation\s*wellbore counts/, expanded: true })
+    ).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'wellbore', expanded: true })).toBeInTheDocument()
   })
 })
