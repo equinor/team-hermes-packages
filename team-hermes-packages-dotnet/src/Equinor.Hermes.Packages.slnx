@@ -1,0 +1,17 @@
+<Solution>
+  <Project Path="Equinor.Hermes.Api/Equinor.Hermes.Api.csproj" Id="cd8f845f-68ae-4fc1-aaff-5aa085a9963d" />
+  <Project Path="Equinor.Hermes.Configuration/Equinor.Hermes.Configuration.csproj" Id="ebd7e0bf-5a55-4f96-877b-dc418975a8fa" />
+  <Project Path="Equinor.Hermes.Core/Equinor.Hermes.Core.csproj" Id="35cc11b0-bbc3-4213-8a54-097a3c5aa319" />
+  <Project Path="Equinor.Hermes.Data.EntityFramework/Equinor.Hermes.Data.EntityFramework.csproj" Id="86685741-398e-40f8-b2aa-5b08bbfab9a3" />
+  <Project Path="Equinor.Hermes.Data/Equinor.Hermes.Data.csproj" Id="ef974a56-5b9f-4b5e-9e04-1297e389f0a7" />
+  <Project Path="Equinor.Hermes.HealthCheck/Equinor.Hermes.HealthCheck.csproj" Id="1f8e9dff-dbfd-40f4-8039-da1b4baa44ac" />
+  <Project Path="Equinor.Hermes.Integration.AccessIT/Equinor.Hermes.Integration.AccessIT.csproj" Id="50ec6ae7-42cd-465d-823a-500942626c25" />
+  <Project Path="Equinor.Hermes.Integration.Microsoft.Graph/Equinor.Hermes.Integration.Microsoft.Graph.csproj" Id="391a909f-b6e6-4511-bb21-5a776a8d4dde" />
+  <Project Path="Equinor.Hermes.Integration.ServiceNow/Equinor.Hermes.Integration.ServiceNow.csproj" Id="3a689d01-a72c-4da3-9464-ff0363ed139c" />
+  <Project Path="Equinor.Hermes.Integration.SMDA/Equinor.Hermes.Integration.SMDA.csproj" Id="e9a1aa29-2f30-475d-a8aa-ecc233d6a653" />
+  <Project Path="Equinor.Hermes.Logging/Equinor.Hermes.Logging.csproj" Id="f6d65ec4-cc62-451b-be04-b042d9e5547f" />
+  <Project Path="Equinor.Hermes.Security/Equinor.Hermes.Security.csproj" Id="0c5c35ce-faac-4418-b9d2-e3a7ad9caa09" />
+  <Project Path="Equinor.Hermes.Storage.Azure/Equinor.Hermes.Storage.Azure.csproj" Id="05d26138-d460-4f81-b942-4a606e3fb195" />
+  <Project Path="Equinor.Hermes.Testing/Equinor.Hermes.Testing.csproj" Id="2a504040-80d0-4333-a586-55b2701529b3" />
+  <Project Path="Equinor.Hermes.Validation/Equinor.Hermes.Validation.csproj" Id="81da1bbf-6d75-41cb-9154-14d0b8d55023" />
+</Solution>
