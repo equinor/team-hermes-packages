@@ -17,7 +17,9 @@ def http_exception_handler(
     logger = config.logger
     logger.error(f"HTTP Exception {request.method} {request.url}:  {str(exception)}")
 
-    status_code = exception.response.status_code if exception.response else status.HTTP_502_BAD_GATEWAY
+    # A `requests.Response` is falsy for 4xx and 5xx statuses, so it is compared with None instead of tested for truth.
+    upstream_response = exception.response
+    status_code = upstream_response.status_code if upstream_response is not None else status.HTTP_502_BAD_GATEWAY
     custom_extensions = {
         "url": getattr(getattr(exception, "request", None), "url", None),
         "response_headers": dict(getattr(exception.response, "headers", {}) or {}),

@@ -15,9 +15,9 @@ from team_hermes.fastapi_error_handling.exception_handling.integrations.requests
 from team_hermes.fastapi_error_handling.exception_handling.integrations.telemetry import get_trace_id, record_exception
 
 
-@pytest.mark.parametrize("upstream_status,expected", [(None, 502), (200, 200), (404, 502), (500, 502)])
+@pytest.mark.parametrize("upstream_status,expected", [(None, 502), (200, 200), (404, 404), (500, 500)])
 @pytest.mark.parametrize("problem_type", [None, "urn:orders:upstream"])
-def test_requests_integration_preserves_response_truthiness(upstream_status, expected, problem_type):
+def test_requests_integration_reports_the_upstream_status(upstream_status, expected, problem_type):
     upstream = None
     if upstream_status is not None:
         upstream = Response()
@@ -40,6 +40,7 @@ def test_requests_integration_preserves_response_truthiness(upstream_status, exp
     with TestClient(app) as client:
         response = client.get("/upstream")
     assert response.status_code == expected
+    assert response.json()["status"] == expected
     assert response.json()["type"] == (problem_type or "about:blank")
     assert response.json()["extensions"]["url"] == "https://example.com/orders"
     assert response.json()["extensions"]["response_headers"] == ({"X-Upstream": "value"} if upstream_status else {})
