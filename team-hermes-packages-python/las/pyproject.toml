@@ -1,0 +1,41 @@
+[build-system]
+requires = ["hatchling>=1.27,<2"]
+build-backend = "hatchling.build"
+
+[project]
+# Published to PyPI via GitHub Actions Trusted Publishing.
+name = "team-hermes.las"
+version = "0.1.0"
+description = "Limited LAS 2.0/3.0 reader and writer helpers for Team Hermes projects"
+readme = "README.md"
+license-files = ["LICENSE"]
+requires-python = ">=3.12"
+dependencies = ["lasio>=0.32", "polars>=1.42,<2"]
+classifiers = [
+  "Intended Audience :: Developers",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3 :: Only",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Programming Language :: Python :: 3.14",
+  "Programming Language :: Python :: 3.15",
+  "Topic :: Software Development :: Libraries :: Python Modules",
+]
+
+[project.urls]
+Repository = "https://github.com/equinor/team-hermes-packages"
+Issues = "https://github.com/equinor/team-hermes-packages/issues"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/team_hermes"]
+
+[tool.hatch.build.targets.sdist]
+include = ["src", "pyproject.toml", "README.md", "LICENSE"]
+
+[tool.ruff]
+extend = "../pyproject.toml"
+src = [".", "src"]
+namespace-packages = ["src/team_hermes"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101"]

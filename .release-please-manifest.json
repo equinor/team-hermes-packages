@@ -10,5 +10,6 @@
   "team-hermes-packages-python/fastapi-query": "1.0.1",
   "team-hermes-packages-python/sqlalchemy-core": "1.0.1",
   "team-hermes-packages-python/sqlalchemy-repository": "1.0.1",
-  "team-hermes-packages-python/sqlalchemy-faceted-search": "1.0.1"
+  "team-hermes-packages-python/sqlalchemy-faceted-search": "1.0.1",
+  "team-hermes-packages-python/las": "0.1.0"
 }

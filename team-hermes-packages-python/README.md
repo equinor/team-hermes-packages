@@ -14,6 +14,7 @@ Independent Python 3.12+ libraries sharing a uv workspace and lockfile.
 - [SQLAlchemy Core](sqlalchemy-core/README.md): shared SQLAlchemy filter compilation.
 - [SQLAlchemy Repository](sqlalchemy-repository/README.md): generic synchronous CRUD, listing, and counts.
 - [SQLAlchemy Faceted Search](sqlalchemy-faceted-search/README.md): independent cross-filtered facet queries.
+- [LAS](las/README.md): limited LAS 2.0/3.0 reader and writer helpers; depends on lasio and Polars.
 
 See each package's README for installation and usage.
 

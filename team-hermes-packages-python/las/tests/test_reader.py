@@ -1,0 +1,617 @@
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import lasio
+import polars as pl
+import pytest
+
+import team_hermes.las
+from team_hermes.las import LasParseError, read_las, write_las_to_stream
+from team_hermes.las.reader import LAS3Reader
+from team_hermes.las.types import LasHeaderItem, LasSections
+
+
+def _item(mnemonic: str) -> LasHeaderItem:
+    return LasHeaderItem(mnemonic=mnemonic, unit="", value="", description="")
+
+
+def _sections() -> LasSections:
+    return {
+        "Log_Parameter": {"RUN": _item("RUN")},
+        "Log_Definition": {"DEPT": _item("DEPT")},
+        "Core_Definition": {"CDEPTH": _item("CDEPTH")},
+    }
+
+
+class TestGetCurveSection:
+    @pytest.mark.parametrize(
+        "data_section_name",
+        ["~Log_Data", "~Log_Data | Log_Definition", "~LOG_DATA|LOG_DEFINITION"],
+    )
+    def test_matches_definition_section_for_data_section(self, data_section_name: str) -> None:
+        sections = _sections()
+
+        curve_section = LAS3Reader("file.las", None).get_curve_section(sections, data_section_name)
+
+        assert list(curve_section) == ["DEPT"]
+        assert "Log_Definition" in sections
+        assert "Log_Parameter" in sections
+
+    def test_does_not_match_definition_of_another_set(self) -> None:
+        sections = {"Core_Definition": {"CDEPTH": _item("CDEPTH")}}
+
+        curve_section = LAS3Reader("file.las", None).get_curve_section(sections, "~Log_Data")
+
+        assert curve_section == {}
+        assert "Core_Definition" in sections
+
+    def test_does_not_match_definition_with_extra_suffix(self) -> None:
+        sections = {"Log_Definition_extra": {"DEPT": _item("DEPT")}}
+
+        assert LAS3Reader("file.las", None).get_curve_section(sections, "~Log_Data") == {}
+
+    def test_ascii_section_matches_curve_information(self) -> None:
+        sections: LasSections = {"Curve Information": {"DEPTH": _item("DEPTH")}}
+
+        curve_section = LAS3Reader("file.las", None).get_curve_section(sections, "~ASCII")
+
+        assert list(curve_section) == ["DEPTH"]
+
+    def test_explicit_association_overrides_section_name(self) -> None:
+        sections = {"Shared_Definition[1]": {"SHARED": _item("SHARED")}, **_sections()}
+
+        assert list(
+            LAS3Reader("file.las", None).get_curve_section(sections, "~Core_Data[2] | Shared_Definition[1]")
+        ) == ["SHARED"]
+
+
+def test_read_las_keeps_shared_definitions_for_multiple_data_sections() -> None:
+    content = b"""~Version
+VERS. 3.0 : version
+WRAP. NO : wrap
+DLM. SPACE : delimiter
+~Well
+WELL. TEST : well
+~Core_Definition[1]
+DEPT.M : depth
+~Core_Data[1] | Core_Definition[1]
+100
+~Core_Data[2] | Core_Definition[1]
+200
+"""
+    data, metadata = read_las(content, "example.las")
+    assert [frame.row(0) for frame in data] == [(100,), (200,)]
+    assert [list(section["curves"]) for section in metadata] == [["DEPT"], ["DEPT"]]
+
+
+def test_read_las_skips_comments_and_blank_lines_when_finding_version_and_delimiter() -> None:
+    content = b"""~Version
+# Version section comment
+
+VERS. 3.0 : version
+# Delimiter comment
+
+DLM. SPACE : delimiter
+~Well
+WELL. TEST : well
+~Core_Definition
+DEPTH.M : depth {F}
+~Core_Data | Core_Definition
+100
+"""
+
+    data, _ = read_las(content, "comments.las")
+
+    assert data[0].row(0) == (100,)
+
+
+def test_declared_time_format_preserves_leading_zeroes() -> None:
+    data, _ = read_las(
+        _las3_file("DEPTH.M : depth {F}\nTIME. : hour {hh}", '100 "01"\n101 "02"'),
+        "time.las",
+    )
+
+    assert data[0]["TIME"].to_list() == ["01", "02"]
+
+
+@pytest.mark.parametrize("format_spec", ["AS", "as8;0ms", "Ahh;0ms"])
+def test_array_text_formats_preserve_leading_zeroes_and_nulls(format_spec: str) -> None:
+    data, metadata = read_las(
+        _las3_file(
+            f"DEPTH.M : depth {{F}}\nCHAN[1]. : first {{{format_spec}}}\nCHAN[2]. : second {{{format_spec}}}",
+            '100.0 001 002\n101.0 -9999 "-9999"',
+        ),
+        "array.las",
+    )
+
+    assert data[0].rows() == [(100.0, "001", "002"), (101.0, None, "-9999")]
+    assert metadata[0]["curves"]["CHAN[1]"]["format"] == format_spec
+
+
+@pytest.mark.parametrize("empty_fields", [1, 2])
+def test_tab_delimited_empty_fields_before_quoted_text(empty_fields: int) -> None:
+    curves = "\n".join(
+        ["DEPTH.M : depth {F}", *(f"VALUE{i}. : value {{F}}" for i in range(empty_fields)), "TEXT. : text {S}"]
+    )
+    data, _ = read_las(
+        _las3_file(curves, "100.0" + "\t" * (empty_fields + 1) + '"sand stone"', "TAB"),
+        "tab.las",
+    )
+
+    assert data[0].row(0) == (100.0, *([None] * empty_fields), "sand stone")
+
+
+@pytest.mark.parametrize(
+    ("format_spec", "values", "expected"),
+    [
+        ("AF;0ms;10ft", [1.25, 2.5], [1.25, 2.5]),
+        ("A;0ms", [1.25, 2.5], [1.25, 2.5]),
+        ("AF8.2;0ms", [1.25, 2.5], [1.25, 2.5]),
+        ("AI5;0ms", [1, 2], [1, 2]),
+        ("AE0.00E+00;0ms", [1.25, 2.5], [1.25, 2.5]),
+        ("AS;0ms", ["001", "002"], ["001", "002"]),
+        ("Ahh;0ms", ["01", "02"], ["01", "02"]),
+    ],
+)
+def test_array_formats_round_trip_through_writer(
+    format_spec: str, values: list[float] | list[str], expected: list[float] | list[str]
+) -> None:
+    las = lasio.LASFile()
+    las.well["NULL"].value = -9999
+    las.append_curve("DEPTH", [100.0, 101.0], unit="M", descr="Depth {F}")
+    for index in (1, 2):
+        las.append_curve(f"CHAN[{index}]", values, descr=f"Array {{{format_spec}}}")
+
+    content = write_las_to_stream(las, null_value=-9999, dataset_type="core").getvalue()
+    data, metadata = read_las(content.encode(), "array.las")
+
+    for index in (1, 2):
+        assert data[0][f"CHAN[{index}]"].to_list() == expected
+        assert metadata[0]["curves"][f"CHAN[{index}]"]["format"] == format_spec
+
+
+@pytest.mark.parametrize("country", ["CA", "ca"])
+@pytest.mark.parametrize("license_number", [None, "0123456"])
+def test_writer_completes_canadian_well_headers_without_mutating_input(
+    country: str, license_number: str | None
+) -> None:
+    las = lasio.LASFile()
+    las.well["NULL"].value = -9999
+    las.well["CTRY"].value = country
+    las.well["PROV"].value = "ALBERTA"
+    las.well["UWI"].value = "100010200304W500"
+    if license_number is not None:
+        las.well["LIC"] = lasio.HeaderItem("LIC", value=license_number, descr="License Number")
+    las.append_curve("DEPTH", [100.0], unit="M", descr="Depth {F}")
+
+    content = write_las_to_stream(las, null_value=-9999, dataset_type="core").getvalue()
+    _, metadata = read_las(content.encode(), "canada.las")
+    well = metadata[0]["headers"]["well"]
+
+    assert well["LIC"]["value"] == (license_number or "")
+    assert well["PROV"]["value"] == "ALBERTA"
+    assert well["UWI"]["value"] == "100010200304W500"
+    if license_number is None:
+        assert "LIC" not in las.well
+    else:
+        assert las.well["LIC"].value == license_number
+
+
+@pytest.mark.parametrize("delimiter", ["SPACE", "COMMA", "TAB"])
+def test_writer_quotes_scalar_parameter_text_and_preserves_numeric_intervals(delimiter: str) -> None:
+    las = lasio.LASFile()
+    las.well["NULL"].value = -9999
+    las.version["DLM"] = lasio.HeaderItem("DLM", value=delimiter)
+    separator = {"SPACE": " ", "COMMA": ",", "TAB": "\t"}[delimiter]
+    las.params.append(lasio.HeaderItem("CONTR", value="DRILLING CO", descr="Contractor {S}"))
+    las.params.append(lasio.HeaderItem("RIG", value="BIG RIG", descr="Rig"))
+    las.params.append(lasio.HeaderItem("NOTE", value='"fine sand"', descr="Note {S}"))
+    las.params.append(lasio.HeaderItem("RUN_DEPTH", unit="M", value=f"100.0{separator}200.0", descr="Interval {F}"))
+    las.append_curve("DEPTH", [100.0], unit="M", descr="Depth {F}")
+
+    content = write_las_to_stream(las, null_value=-9999, dataset_type="core").getvalue()
+    parameters = {
+        header["name"]: header["value"]
+        for line in content.split("~Core_Parameter", 1)[1].split("~Core_Definition", 1)[0].splitlines()[1:]
+        if line.strip() and not line.lstrip().startswith("#")
+        for header in [lasio.reader.read_header_line(line)]
+    }
+
+    assert parameters == {
+        "CONTR": '"DRILLING CO"',
+        "RIG": '"BIG RIG"',
+        "NOTE": '"fine sand"',
+        "RUN_DEPTH": "100.0 200.0",
+    }
+    assert las.params["CONTR"].value == "DRILLING CO"
+
+
+def test_unquoted_string_can_contain_a_single_double_quote() -> None:
+    data, _ = read_las(
+        _las3_file("DEPTH.M : depth {F}\nREMARKS. : size {S}", '100 3"\n101 2"'),
+        "quotes.las",
+    )
+
+    assert data[0]["REMARKS"].to_list() == ['3"', '2"']
+
+
+@pytest.mark.parametrize(
+    ("delimiter", "row", "expected"),
+    [
+        ("SPACE", '100   "fine   sand"', (100, "fine   sand")),
+        ("COMMA", "100,", (100, None)),
+        ("TAB", "100\t", (100, None)),
+    ],
+)
+def test_read_las_preserves_quoted_spaces_and_valid_missing_values(
+    delimiter: str, row: str, expected: tuple[int, str | None]
+) -> None:
+    content = f"""~Version
+VERS. 3.0 : version
+WRAP. NO : wrap
+DLM. {delimiter} : delimiter
+~Well
+WELL. TEST : well
+~Core_Definition
+DEPT.M : depth
+ROCK. : description
+~Core_Data | Core_Definition
+{row}
+"""
+    data, _ = read_las(content.encode(), "example.las")
+    assert data[0].row(0) == expected
+
+
+@pytest.mark.parametrize(("delimiter", "separator"), [("SPACE", " "), ("COMMA", ","), ("TAB", "\t")])
+def test_read_las_rejects_doubled_double_quotes_in_quoted_values(delimiter: str, separator: str) -> None:
+    content = _las3_file(
+        "DEPTH.M : depth {F}\nROCK. : description {S}",
+        f'100{separator}"fine{separator}""sand"',
+        delimiter,
+    )
+
+    with pytest.raises(LasParseError, match="cannot contain doubled double quotes"):
+        read_las(content, "quotes.las")
+
+
+def test_read_las_rejects_malformed_row_shape() -> None:
+    content = b"""~Version
+VERS. 3.0 : version
+DLM. COMMA : delimiter
+~Well
+WELL. TEST : well
+~Core_Definition
+DEPT.M : depth
+ROCK. : description
+~Core_Data | Core_Definition
+100
+"""
+    with pytest.raises(LasParseError, match="2 columns declared but 1 values"):
+        read_las(content, "example.las")
+
+
+def _las3_file(curves: str, rows: str, delimiter: str = "SPACE", null_value: str = "-9999") -> bytes:
+    return f"""~Version
+vers. 3.0 : version
+wrap. NO : wrap
+dlm. {delimiter} : delimiter
+~Well
+well. TEST : well
+null. {null_value} : null
+~Core_Definition
+{curves}
+~Core_Data | Core_Definition
+{rows}
+""".encode()
+
+
+@pytest.mark.parametrize(("delimiter", "separator"), [("SPACE", " "), ("COMMA", ","), ("TAB", "\t")])
+def test_declared_strings_preserve_ids_beyond_the_schema_inference_window(delimiter: str, separator: str) -> None:
+    ids = [f"{index:05}" for index in range(101)] + ["A001"]
+    rows = "\n".join(f'{index}{separator}"{value}"' for index, value in enumerate(ids))
+    data, _ = read_las(_las3_file("DEPTH.M : depth {F}\nID. : identifier {s8}", rows, delimiter), "ids.las")
+
+    assert data[0].schema["ID"] == pl.String
+    assert data[0]["ID"].to_list() == ids
+
+
+@pytest.mark.parametrize(("delimiter", "separator"), [("SPACE", " "), ("COMMA", ","), ("TAB", "\t")])
+@pytest.mark.parametrize("null_value", ["-9999", "-999.25"])
+def test_declared_strings_distinguish_missing_values_from_quoted_numeric_text(
+    delimiter: str, separator: str, null_value: str
+) -> None:
+    rows = "\n".join(
+        [
+            separator.join(["100", null_value, f'"{null_value}"', null_value]),
+            separator.join(["101", "0.2", '"00123"', f'"fine{separator}sand"']),
+            separator.join(["102", "0.3", "00042", "0.001"]),
+        ]
+    )
+    curves = "DEPTH.M : depth {F}\nVALUE.frac : value {F}\nID. : identifier {S}\nNOTE. : note {S}"
+    data, _ = read_las(_las3_file(curves, rows, delimiter, null_value), "strings.las")
+
+    assert data[0].rows() == [
+        (100, float(null_value), null_value, None),
+        (101, 0.2, "00123", f"fine{separator}sand"),
+        (102, 0.3, "00042", "0.001"),
+    ]
+
+
+def test_single_string_column_can_contain_only_missing_values() -> None:
+    data, _ = read_las(_las3_file("NOTE. : note {S}", "-9999"), "missing.las")
+
+    assert data[0].schema["NOTE"] == pl.String
+    assert data[0].rows() == [(None,)]
+
+
+def test_inferred_string_column_nulls_are_cleared_across_parse_batches() -> None:
+    rows = "\n".join(["-9999", *["1"] * 999, "sand"])
+
+    data, _ = read_las(_las3_file("REMARKS. : remarks", rows), "inferred-string-null.las")
+
+    assert data[0].schema["REMARKS"] == pl.String
+    assert data[0]["REMARKS"][0] is None
+    assert data[0]["REMARKS"][-1] == "sand"
+
+
+def test_declared_numeric_column_near_null_sentinel_stays_numeric() -> None:
+    data, _ = read_las(
+        _las3_file("VALUE. : value {F}", "-9999.00000000000001\n-9999"),
+        "numeric-null-collision.las",
+    )
+
+    assert data[0].schema["VALUE"] == pl.Float64
+    assert data[0]["VALUE"].to_list() == [-9999.0, -9999.0]
+
+
+def test_datetime_definition_preserves_description_format_and_association() -> None:
+    content = _las3_file(
+        "DEPTH.M : depth {F}\nTIME. : Recording time {DD/MM/YYYY hh:mm:ss} | RUN[1]",
+        '100.0 "03/12/2026 12:34:56"',
+    )
+    data, metadata = read_las(content, "datetime.las")
+
+    assert data[0].row(0) == (100.0, "03/12/2026 12:34:56")
+    assert metadata[0]["curves"]["TIME"] == {
+        "mnemonic": "TIME",
+        "unit": "",
+        "value": "",
+        "description": "Recording time",
+        "format": "DD/MM/YYYY hh:mm:ss",
+        "association": "RUN[1]",
+    }
+
+
+def test_header_format_parsing_excludes_quoted_values() -> None:
+    parser = LAS3Reader("header.las", None)
+    header = parser.read_header_line('TIME. "03/12/2026 12:34:56" : Recording time {DD/MM/YYYY hh:mm:ss} | RUN[1]')
+    literal = parser.read_header_line('NOTE. "literal | {S}" : Note')
+
+    assert header["value"] == '"03/12/2026 12:34:56"'
+    assert header["description"] == "Recording time"
+    assert header["format"] == "DD/MM/YYYY hh:mm:ss"
+    assert header["association"] == "RUN[1]"
+    assert literal == {
+        "mnemonic": "NOTE",
+        "unit": "",
+        "value": '"literal | {S}"',
+        "description": "Note",
+    }
+
+
+def test_las2_header_descriptions_keep_literal_format_and_association_characters() -> None:
+    header = LAS3Reader("legacy.las", None).read_header_line("NOTE. : Literal {S} | text", las3=False)
+
+    assert header["description"] == "Literal {S} | text"
+    assert "format" not in header
+    assert "association" not in header
+
+
+@pytest.mark.parametrize(
+    ("wrap", "rows"),
+    [("NO", "100 -9999\n101 10"), ("YES", "100\n-9999\n101\n10")],
+)
+def test_read_las2_with_optional_wrapping_preserves_metadata_and_null_sentinel(wrap: str, rows: str) -> None:
+    content = f"""~V
+VERS. 2.0 : version
+WRAP. {wrap} : wrap
+~W
+WELL. TEST : well
+NULL. -9999 : null
+~C
+DEPT.M : depth
+GR.API : gamma
+~P
+RUN. 1 : run
+~O
+Free-form metadata
+~A
+{rows}
+"""
+    data, metadata = read_las(content.encode(), "example.las")
+    assert data[0].columns == ["DEPT", "GR"]
+    assert data[0].rows() == [(100.0, -9999.0), (101.0, 10.0)]
+    assert metadata[0]["headers"]["well"]["WELL"]["value"] == "TEST"
+    assert metadata[0]["headers"]["other"] == "Free-form metadata"
+
+
+@pytest.mark.parametrize("rows", ["100 1\n2 101 3 4", "100 1 2 101\n3 4"])
+def test_read_las2_rejects_mismatched_unwrapped_row_lengths(rows: str) -> None:
+    content = f"""~Version
+VERS. 2.0 : version
+WRAP. NO : wrap
+~Well
+WELL. TEST : well
+~Curve
+DEPT.M : depth
+A. : first
+B. : second
+~ASCII
+{rows}
+"""
+
+    with pytest.raises(LasParseError, match=r"LAS 2 WRAP=NO data row \d+ has \d+ values; expected 3"):
+        read_las(content.encode(), "mismatched-rows.las")
+
+
+@pytest.mark.parametrize(("wrap", "rows"), [("NO", "9007199254740993"), ("YES", "9007199254740993")])
+def test_read_las2_rejects_integer_values_at_float64_precision_limit(wrap: str, rows: str) -> None:
+    content = f"""~V
+VERS. 2.0 : version
+WRAP. {wrap} : wrap
+~W
+WELL. TEST : well
+~C
+DEPT.M : depth
+~A
+{rows}
+"""
+
+    with pytest.raises(LasParseError, match="safe float64 integer limit"):
+        read_las(content.encode(), "large-integer.las")
+
+
+@pytest.mark.parametrize(("wrap", "rows"), [("NO", "100\t9007199254740993"), ("YES", "100\t9007199254740993")])
+def test_read_las2_rejects_tab_delimited_integer_values_at_float64_precision_limit(wrap: str, rows: str) -> None:
+    content = f"""~V
+VERS. 2.0 : version
+WRAP. {wrap} : wrap
+~W
+WELL. TEST : well
+~C
+DEPT.M : depth
+GR.API : gamma
+~A
+{rows}
+"""
+
+    with pytest.raises(LasParseError, match="safe float64 integer limit"):
+        read_las(content.encode(), "large-tab-integer.las")
+
+
+def test_read_las3_rejects_integer_values_at_float64_precision_limit() -> None:
+    content = _las3_file("VALUE. : value {F}", "9007199254740993")
+
+    with pytest.raises(LasParseError, match="safe float64 integer limit"):
+        read_las(content, "large-integer.las")
+
+
+@pytest.mark.parametrize(
+    ("wrap", "rows", "version_title", "curve_title", "data_title"),
+    [
+        ("NO", "100 5\n101 10", "Version", "Curves", "Asc"),
+        ("YES", "100\n5\n101\n10", "Vers", "CurVeS", "ASc"),
+    ],
+)
+def test_read_las2_matches_section_aliases_by_first_letter(
+    wrap: str, rows: str, version_title: str, curve_title: str, data_title: str
+) -> None:
+    content = f"""~{version_title}
+VERS. 2.0 : version
+WRAP. {wrap} : wrap
+~Wellbore
+WELL. TEST : well
+~{curve_title}
+DEPT.M : depth
+GR.API : gamma
+~Parameters
+RUN. 1 : run
+~Others
+Free-form metadata
+~{data_title}
+{rows}
+"""
+    data, metadata = read_las(content.encode(), "example.las")
+    assert data[0].columns == ["DEPT", "GR"]
+    assert data[0].rows() == [(100.0, 5.0), (101.0, 10.0)]
+    assert list(metadata[0]["curves"]) == ["DEPT", "GR"]
+    assert metadata[0]["headers"]["version"]["VERS"]["value"] == "2.0"
+    assert metadata[0]["headers"]["well"]["WELL"]["value"] == "TEST"
+    assert metadata[0]["headers"].get("Parameters") == {
+        "RUN": {"mnemonic": "RUN", "unit": "", "value": "1", "description": "run"}
+    }
+    assert metadata[0]["headers"]["other"] == "Free-form metadata"
+
+
+def test_read_las2_rejects_multiple_data_section_aliases() -> None:
+    content = b"""~Version
+VERS. 2.0 : version
+WRAP. NO : wrap
+~Well
+WELL. TEST : well
+~Curves
+DEPT.M : depth
+~A
+100
+~Asc
+101
+"""
+    with pytest.raises(LasParseError, match="LAS 2 file must contain one data section"):
+        read_las(content, "example.las")
+
+
+def test_read_las2_rejects_incomplete_wrapped_data() -> None:
+    content = b"""~V
+VERS. 2.0 : version
+WRAP. YES : wrap
+~W
+WELL. TEST : well
+~C
+DEPT.M : depth
+GR.API : gamma
+~A
+100
+"""
+    with pytest.raises(LasParseError, match="Wrapped LAS 2 data"):
+        read_las(content, "example.las")
+
+
+def test_read_las_returns_data_and_metadata_for_each_section() -> None:
+    content = b"""~Version
+VERS. 3.0 : version
+WRAP. NO : wrap
+DLM. SPACE : delimiter
+~Well
+WELL. TEST : well
+~Log_Definition
+DEPT.M : depth
+GR.API : gamma
+~Log_Data | Log_Definition
+100.0 5.0
+~Core_Definition
+CORT.M : top
+POR.frac : porosity
+~Core_Data | Core_Definition
+101.0 0.2
+"""
+    data, metadata = read_las(content, "example.las")
+
+    assert [frame.columns for frame in data] == [["DEPT", "GR"], ["CORT", "POR"]]
+    assert [frame.row(0) for frame in data] == [(100.0, 5.0), (101.0, 0.2)]
+    assert [section["headers"]["well"]["WELL"]["value"] for section in metadata] == ["TEST", "TEST"]
+    assert [list(section["curves"]) for section in metadata] == [["DEPT", "GR"], ["CORT", "POR"]]
+
+
+def test_read_las_raises_format_error_when_no_data_section() -> None:
+    with pytest.raises(LasParseError, match="LAS file contains no data sections"):
+        read_las(b"~Version\nVERS. 3.0 : version\n~Well\nWELL. TEST : well\n", "empty.las")
+
+
+def test_format_package_can_be_imported_standalone(tmp_path: Path) -> None:
+    package_path = Path(team_hermes.las.__file__).parent
+    shutil.copytree(package_path, tmp_path / "las")
+    subprocess.run(  # noqa: S603 - fixed interpreter and code; tmp_path is a pytest fixture
+        [
+            sys.executable,
+            "-I",
+            "-c",
+            (
+                "import sys; sys.path.insert(0, sys.argv[1]); import las; "
+                "assert 'wellcoredb' not in sys.modules; assert 'team_hermes' not in sys.modules"
+            ),
+            str(tmp_path),
+        ],
+        check=True,
+    )
