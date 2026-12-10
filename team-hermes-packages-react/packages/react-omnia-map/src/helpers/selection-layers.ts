@@ -9,9 +9,20 @@ import type { GeometryUnion } from '@arcgis/core/geometry/types'
 import type Graphic from '@arcgis/core/Graphic'
 import FeatureLayer from '@arcgis/core/layers/FeatureLayer'
 import GraphicsLayer from '@arcgis/core/layers/GraphicsLayer'
+import GroupLayer from '@arcgis/core/layers/GroupLayer'
+import type Layer from '@arcgis/core/layers/Layer'
 import type { ObjectId } from '@arcgis/core/views/types'
 
 export type SelectableMapLayer = GraphicsLayer | FeatureLayer
+
+export function isLayerEffectivelyVisible(layer: Layer): boolean {
+  let current: Layer | null = layer
+  while (current) {
+    if (!current.visible) return false
+    current = current.parent instanceof GroupLayer ? current.parent : null
+  }
+  return true
+}
 
 export type MapLayerSelection =
   | { type: 'feature'; layer: FeatureLayer; objectIds: readonly ObjectId[] }
@@ -71,11 +82,11 @@ export async function selectMapLayers(
         const query = layer.createQuery()
         query.geometry = geometry
         query.spatialRelationship = 'intersects'
-        const objectIds = layer.visible ? await layer.queryObjectIds(query, { signal }) : []
+        const objectIds = isLayerEffectivelyVisible(layer) ? await layer.queryObjectIds(query, { signal }) : []
         return { type: 'feature', layer, objectIds }
       }
       const graphics: Graphic[] = []
-      if (layer.visible) {
+      if (isLayerEffectivelyVisible(layer)) {
         const polygons = new Map<string, GeometryUnion>()
         for (const graphic of layer.graphics) {
           signal.throwIfAborted()

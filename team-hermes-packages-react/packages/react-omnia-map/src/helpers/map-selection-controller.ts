@@ -15,6 +15,7 @@ import type { ArcgisMap } from '@arcgis/map-components/components/arcgis-map'
 
 import { setPanCursor, setSelectionCursor } from '@/helpers/pan-cursor'
 import { pointerIdOf, pointerTypeOf } from '@/helpers/pointer-type'
+import { suppressPopups } from '@/helpers/popup-suppression'
 import { openRings, polygonFrom, ringsContain } from '@/helpers/rings'
 import {
   handleAt,
@@ -35,6 +36,7 @@ import {
 } from '@/helpers/selection-interaction'
 import {
   emptySelection,
+  isLayerEffectivelyVisible,
   sameSelection,
   selectMapLayers,
   selectionGeometryIn,
@@ -122,7 +124,7 @@ export class MapSelectionController {
   private drag: HandleDrag | null = null
   /** Where each pointer was pressed, until it is released or starts a drag; a view drag's origin is its first move. */
   private readonly presses = new globalThis.Map<number, { x: number; y: number }>()
-  private popupEnabled?: boolean
+  private releasePopupSuppression?: () => void
   private ignoreSketchEvents = false
   private toolRevision = 0
   private destroyed = false
@@ -193,7 +195,7 @@ export class MapSelectionController {
       if (geometry && this.state.mode !== 'draw' && !this.state.unapplied && !dragging) void this.calculate(geometry)
     }
     for (const layer of new Set(layers)) {
-      this.layerHandles.push(watch(() => layer.visible, refresh))
+      this.layerHandles.push(watch(() => isLayerEffectivelyVisible(layer), refresh))
       if (layer instanceof FeatureLayer) {
         this.layerHandles.push(
           layer.on('edits', refresh),
@@ -279,6 +281,7 @@ export class MapSelectionController {
     this.request?.abort()
     const request = new AbortController()
     this.request = request
+    this.requestedGeometry = input
     const nextHighlights: ResourceHandle[] = []
     this.publish({ status: 'selecting', error: null, unapplied: false })
     try {
@@ -572,11 +575,10 @@ export class MapSelectionController {
     setSelectionCursor(this.view, '')
     setSelectionDrawing(this.parent, mode === 'draw')
     if (mode === 'pan') {
-      if (this.popupEnabled !== undefined) this.view.popupEnabled = this.popupEnabled
-      this.popupEnabled = undefined
+      this.releasePopupSuppression?.()
+      this.releasePopupSuppression = undefined
     } else {
-      if (this.popupEnabled === undefined) this.popupEnabled = this.view.popupEnabled
-      this.view.popupEnabled = false
+      this.releasePopupSuppression ??= suppressPopups(this.view)
       this.view.closePopup()
     }
     this.publish({ mode })

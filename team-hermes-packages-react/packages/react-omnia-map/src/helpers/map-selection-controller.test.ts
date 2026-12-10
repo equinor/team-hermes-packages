@@ -4,12 +4,15 @@ import Polygon from '@arcgis/core/geometry/Polygon'
 import Graphic from '@arcgis/core/Graphic'
 import FeatureLayer from '@arcgis/core/layers/FeatureLayer'
 import GraphicsLayer from '@arcgis/core/layers/GraphicsLayer'
+import GroupLayer from '@arcgis/core/layers/GroupLayer'
 import Map from '@arcgis/core/Map'
 import type { ArcgisMap } from '@arcgis/map-components/components/arcgis-map'
+import { act, renderHook } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test'
 
 import { MapSelectionController } from '@/helpers/map-selection-controller'
 import { isSelectionClick, isSelectionDrawing, selectionOverlayLayers } from '@/helpers/selection-interaction'
+import { useNearestFirstPopup } from '@/hooks/useNearestFirstPopup'
 
 const sketch = vi.hoisted(() => ({
   cancel: vi.fn(),
@@ -73,9 +76,10 @@ afterEach(() => {
 function setup(
   layer = new GraphicsLayer({
     graphics: [new Graphic({ geometry: new Point({ longitude: 2, latitude: 2 }) })],
-  })
+  }),
+  mapLayer: GraphicsLayer | GroupLayer = layer
 ) {
-  const map = new Map({ layers: [layer] })
+  const map = new Map({ layers: [mapLayer] })
   const container = document.createElement('div')
   container.innerHTML = '<div class="esri-view-surface"></div>'
   const handlers = new globalThis.Map<string, (event: object) => void>()
@@ -185,6 +189,31 @@ describe('MapSelectionController', () => {
     expect(onChange.mock.lastCall?.[0].geometry).not.toBeNull()
     controller.clear()
     expect(onChange.mock.lastCall?.[0].geometry).toBeNull()
+  })
+
+  it('restarts a pending projected selection with the latest requested area when layers change', async () => {
+    const { controller, layer, notify } = setup()
+    await controller.select(polygon())
+
+    const requested = new Polygon({
+      spatialReference: { wkid: 3857 },
+      rings: [
+        [
+          [0, 0],
+          [0, 111319.49],
+          [111319.49, 111319.49],
+          [111319.49, 0],
+          [0, 0],
+        ],
+      ],
+    })
+    const pending = controller.select(requested)
+    controller.setLayers([layer, new GraphicsLayer()])
+    await pending
+
+    await vi.waitFor(() =>
+      expect(corners(notify.mock.lastCall?.[0].selection.geometry)).toEqual(['0 0', '0 1', '1 0', '1 1'])
+    )
   })
 
   it.each([
@@ -309,6 +338,22 @@ describe('MapSelectionController', () => {
     await vi.waitFor(() => expect(onChange.mock.lastCall?.[0].count).toBe(0))
   })
 
+  it('updates an active area when a selectable child group is hidden or shown', async () => {
+    const layer = new GraphicsLayer({
+      graphics: [new Graphic({ geometry: new Point({ longitude: 2, latitude: 2 }) })],
+    })
+    const group = new GroupLayer({ layers: [layer] })
+    const { controller, onChange } = setup(layer, group)
+
+    await controller.select(polygon())
+    expect(onChange.mock.lastCall?.[0].count).toBe(1)
+
+    group.visible = false
+    await vi.waitFor(() => expect(onChange.mock.lastCall?.[0].count).toBe(0))
+    group.visible = true
+    await vi.waitFor(() => expect(onChange.mock.lastCall?.[0].count).toBe(1))
+  })
+
   it('waits for the drawing tool and cancels an activation that completes after clear', async () => {
     const { controller, notify, parent } = setup()
     let activate: () => void = () => {}
@@ -347,6 +392,41 @@ describe('MapSelectionController', () => {
     expect(view.popupEnabled).toBe(false)
     await vi.waitFor(() => expect(drawn('Selection mask')).toHaveLength(1))
   })
+
+  it.each(['controller-first', 'hook-first'] as const)(
+    'keeps native popups suppressed until both drawing and nearest-first popup release them (%s)',
+    async (firstOwner) => {
+      const { controller, parent, view } = setup()
+      view.popupEnabled = true
+      const element = Object.assign(parent, { viewOnReady: vi.fn(() => Promise.resolve()) }) as ArcgisMap
+      const hook = renderHook(({ enabled }) => useNearestFirstPopup(element, enabled), {
+        initialProps: { enabled: true },
+      })
+      const flushHook = () =>
+        act(async () => {
+          await Promise.resolve()
+          await Promise.resolve()
+        })
+
+      if (firstOwner === 'controller-first') {
+        controller.draw()
+        await flushHook()
+        controller.cancel()
+        expect(view.popupEnabled).toBe(false)
+        hook.rerender({ enabled: false })
+        expect(view.popupEnabled).toBe(true)
+      } else {
+        await flushHook()
+        controller.draw()
+        hook.rerender({ enabled: false })
+        expect(view.popupEnabled).toBe(false)
+        controller.cancel()
+        expect(view.popupEnabled).toBe(true)
+      }
+
+      hook.unmount()
+    }
+  )
 
   it('finishes freehand drawing with one normalized area and returns to pan', async () => {
     const { controller, notify, onChange, parent } = setup()
