@@ -93,7 +93,9 @@ Loads a public web map and hides its own layers, leaving only your `layers` on t
 
 ### On-map controls
 
-ArcGIS components can be slotted into the map as children of `OmniaMap`. Register each one with an import (for example `@arcgis/map-components/components/arcgis-zoom`) and place it in a slot such as `top-left`. The example adds a zoom control and a home button that returns to the extent of the layers, computed with `getLayersExtent`.
+The optional `OmniaMapToolbar` groups layers, basemaps and zoom at the top right and registers its own ArcGIS controls. Pass `selection` from `useMapSelection` to add lasso and editing controls; see **Map / OmniaMapToolbar** for interactive selection examples.
+
+Custom ArcGIS components can still be slotted into `OmniaMap` as children. Register each custom component with an import (for example `@arcgis/map-components/components/arcgis-zoom`) and place it in a slot such as `top-left`. The toolbar is not required.
 
 <Canvas of={OmniaMapStories.OnMapControls} />
 
