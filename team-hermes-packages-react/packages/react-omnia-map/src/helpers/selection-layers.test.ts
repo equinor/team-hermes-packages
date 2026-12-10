@@ -7,6 +7,7 @@ import { geographicToWebMercator } from '@arcgis/core/geometry/support/webMercat
 import Graphic from '@arcgis/core/Graphic'
 import FeatureLayer from '@arcgis/core/layers/FeatureLayer'
 import GraphicsLayer from '@arcgis/core/layers/GraphicsLayer'
+import GroupLayer from '@arcgis/core/layers/GroupLayer'
 import { describe, expect, it, vi } from 'vite-plus/test'
 
 import {
@@ -135,6 +136,28 @@ describe('selectMapLayers', () => {
     const controller = new AbortController()
     controller.abort()
     await expect(selectMapLayers([layer], polygon(), controller.signal)).rejects.toThrow()
+  })
+
+  it('ignores selectable children of hidden groups for graphics and feature layers', async () => {
+    const graphics = new GraphicsLayer({ graphics: [point(1, 1)] })
+    const feature = new FeatureLayer({
+      source: [point(1, 1)],
+      objectIdField: 'id',
+      geometryType: 'point',
+      fields: [{ name: 'id', type: 'oid' }],
+    })
+    vi.spyOn(feature, 'load').mockResolvedValue(feature)
+    const query = vi.spyOn(feature, 'queryObjectIds').mockResolvedValue([1])
+    const group = new GroupLayer({ layers: [graphics, feature], visible: false })
+
+    expect(graphics.visible).toBe(true)
+    expect(feature.visible).toBe(true)
+    expect((await selectMapLayers([graphics, feature], polygon(), signal())).count).toBe(0)
+    expect(query).not.toHaveBeenCalled()
+
+    group.visible = true
+    expect((await selectMapLayers([graphics, feature], polygon(), signal())).count).toBe(2)
+    expect(query).toHaveBeenCalledOnce()
   })
 
   it('distinguishes cleared selection from an active empty area', () => {

@@ -8,6 +8,7 @@ import type { ArcgisMap } from '@arcgis/map-components/components/arcgis-map'
 import { useEffect } from 'react'
 
 import { pointerTypeOf } from '@/helpers/pointer-type'
+import { suppressPopups } from '@/helpers/popup-suppression'
 import { trackMapClick } from '@/helpers/selection-interaction'
 
 // Brings `geometry` into the point's spatial reference when they differ between WGS84 and Web Mercator.
@@ -60,18 +61,14 @@ export function useNearestFirstPopup(mapElement: ArcgisMap | null, enabled = tru
     let canceled = false
     let clickHandle: { remove: () => void } | undefined
     let pending: AbortController | undefined
-    let restorePopup: (() => void) | undefined
+    let releasePopupSuppression: (() => void) | undefined
 
     // viewOnReady rejects when the map fails to load; consumers observe that via arcgisLoadError.
     void mapElement.viewOnReady().then(
       () => {
         if (canceled) return
         const view = mapElement.view
-        const previousPopupEnabled = view.popupEnabled
-        restorePopup = () => {
-          view.popupEnabled = previousPopupEnabled
-        }
-        view.popupEnabled = false
+        releasePopupSuppression = suppressPopups(view)
 
         clickHandle = view.on('click', (event) => {
           pending?.abort()
@@ -118,7 +115,7 @@ export function useNearestFirstPopup(mapElement: ArcgisMap | null, enabled = tru
       canceled = true
       pending?.abort()
       clickHandle?.remove()
-      restorePopup?.()
+      releasePopupSuppression?.()
     }
   }, [mapElement, enabled])
 }
