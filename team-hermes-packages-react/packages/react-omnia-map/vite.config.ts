@@ -31,6 +31,8 @@ export default defineConfig({
       // Remove to preserve subpath imports as written (the new default).
       // https://tsdown.dev/options/dependencies#deps-resolvedepsubpath
       resolveDepSubpath: true,
+      // The toolbar's few EDS icons are bundled, so consumers need not install @equinor/eds-icons.
+      onlyBundle: ['@equinor/eds-icons'],
     },
     // The declaration bundler drops triple-slash references, and OmniaMapProps needs the ArcGIS JSX types.
     banner: { dts: '/// <reference types="@arcgis/map-components/types/react" />' },

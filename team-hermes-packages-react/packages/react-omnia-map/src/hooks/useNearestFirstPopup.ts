@@ -7,12 +7,8 @@ import type Graphic from '@arcgis/core/Graphic'
 import type { ArcgisMap } from '@arcgis/map-components/components/arcgis-map'
 import { useEffect } from 'react'
 
-type PointerType = 'mouse' | 'pen' | 'touch'
-
-function pointerTypeOf(native: PointerEvent | MouseEvent): PointerType {
-  const type = 'pointerType' in native ? native.pointerType : 'mouse'
-  return type === 'pen' || type === 'touch' ? type : 'mouse'
-}
+import { pointerTypeOf } from '@/helpers/pointer-type'
+import { trackMapClick } from '@/helpers/selection-interaction'
 
 // Brings `geometry` into the point's spatial reference when they differ between WGS84 and Web Mercator.
 function inSpatialReferenceOf(point: Point, geometry: GeometryUnion): GeometryUnion | null {
@@ -79,6 +75,8 @@ export function useNearestFirstPopup(mapElement: ArcgisMap | null, enabled = tru
 
         clickHandle = view.on('click', (event) => {
           pending?.abort()
+          const tracked = trackMapClick(mapElement, event)
+          if (!tracked) return
           const controller = new AbortController()
           pending = controller
 
@@ -96,7 +94,7 @@ export function useNearestFirstPopup(mapElement: ArcgisMap | null, enabled = tru
               }
               return
             }
-            if (controller.signal.aborted) return
+            if (controller.signal.aborted || tracked.stale()) return
             if (features.length === 0) {
               view.closePopup()
               return

@@ -1,0 +1,70 @@
+import { Meta, Canvas, ArgTypes } from '@storybook/addon-docs/blocks'
+import * as ToolbarStories from './OmniaMapToolbar.stories'
+
+<Meta of={ToolbarStories} />
+
+# OmniaMapToolbar
+
+An optional, self-styled toolbar for `OmniaMap`. Layers, basemaps and zoom work without selection. Pass controls from `useMapSelection` to add pan, freehand selection with editable handles, clear, and cancel or undo. Buttons use icons from the Equinor Design System (`@equinor/eds-icons`, bundled into this package); no UI-kit, extra stylesheet or extra install is required. The ArcGIS layer list and basemap gallery are loaded only when the toolbar is rendered, so apps that use `OmniaMap` alone do not bundle them. A screenshot button is not included yet.
+
+Pan shows an open-hand cursor, closed while dragging. Layers opens the ArcGIS layer list and Basemap the ArcGIS basemap gallery in a panel below the toolbar, one at a time; Escape or a press outside the toolbar closes it. The gallery lists the basemaps of the default portal (`esriConfig.portalUrl`) and loads on first open; a custom basemap from a web map is not added to it. Set `hideBasemapGallery` to leave the button out. Zoom buttons are disabled at the view's zoom limits.
+
+Elements slotted into the map always paint above its popup, so the toolbar keeps the popup clear of itself: a docked popup starts below the toolbar, and a floating popup with the default `alignment: 'auto'` picks a placement that the toolbar does not cover. An alignment set by the app is left as is.
+
+```tsx
+const [parent, setParent] = useState<ArcgisMap | null>(null)
+const selectable = useMemo(() => [wellborePointLayer], [wellborePointLayer])
+const selection = useMapSelection(parent, { layers: selectable, onSelectionChange })
+
+<OmniaMap ref={setParent} layers={allLayers} initialFitToLayers={selectable} style={{ height: 480 }}>
+  <OmniaMapToolbar parent={parent} selection={selection} />
+</OmniaMap>
+```
+
+Import `OmniaMap`, `OmniaMapToolbar` and `useMapSelection` from `@team-hermes/react-omnia-map`, the hooks from `react`, and the `ArcgisMap` type from `@arcgis/map-components/components/arcgis-map`. The app owns and memoizes the layers. Only explicit, visible candidates are selected; references, the basemap and internal overlays are excluded.
+
+## Try it
+
+Draw an area with a drag gesture. Releasing selects individual objects and returns to pan. A new area replaces the old one. The outside is dimmed; selected objects are highlighted.
+
+There is no separate edit mode: while panning, the area shows handles. Drag a corner to reshape the area, drag an edge midpoint to add a corner, or drag inside the area to move it; double-click a corner to remove it. Dragging outside the area pans the map, and clicking a feature inside the area still opens its popup. Each change is applied on release, and **Escape** during a drag puts the area back. While drawing, **Escape** or **Cancel** (next to the status below the toolbar) restores the previous area. An outline that crosses itself is shown unapplied with **Undo**; drag its corners apart to fix it, or undo. **Clear** removes the filter.
+
+<Canvas of={ToolbarStories.Selection} />
+
+The demo has synthetic wellbores offshore Norway, including coincident points with distinct IDs. Grey licence outlines are a non-selectable reference layer. Select the North Sea, then move the first point east: the active result automatically loses that point. The displayed duration includes the query and highlight setup, not completion of GPU rendering.
+
+## Results and errors
+
+`selection.selection` contains `geometry`, `count` and per-layer results. `geometry === null` means **no filter**; a polygon with zero matches means an **active empty result**. Do not equate these states.
+
+FeatureLayer results have `type: 'feature'`, `layer` and `objectIds`; GraphicsLayer results have `type: 'graphics'`, `layer` and `graphics`. The callback reports committed changes, not intermediate pointer movement. The geometry is in the view's spatial reference and is the same normalized boundary shown in the map.
+
+Use `ready`, `status` and `error` to distinguish activation/querying from a completed result. Failures are shown explicitly and retain the previous valid selection. The hook's `select(polygon)` and `clear()` also work without a toolbar; `select` reports query/validation failures through state, not its resolved return value.
+
+## Mixed geometry and hidden web map layers
+
+Small GraphicsLayers support points, lines and polygons; touching the boundary counts. The reference outline in these examples is not selectable.
+
+<Canvas of={ToolbarStories.MixedLayers} />
+
+Internal selection overlays stay visible when `hideWebMapLayers` is enabled:
+
+<Canvas of={ToolbarStories.HideWebMapLayers} />
+
+## Large client-side datasets
+
+Open **Map / Selection scale / Large Dataset** separately for 163,958 synthetic points. Large layers use client-side point FeatureLayers, querying their complete local data rather than the rendered cache. Service-backed and non-point FeatureLayers are not supported. There is no sampling or selection cap.
+
+Keep stable object IDs and a separate domain-key mapping. Use `applyEdits` for changes after load, not direct `source` mutation. Never fabricate missing coordinates. For a wellbore layer, supply one agreed position per wellbore, not an entire trajectory. Identical coordinates do not merge identities.
+
+The host must load all intended candidates and keep the map's own filter from shrinking its candidate source. ArcGIS IDs are not necessarily backend IDs; no Elasticsearch query, mapping or filter contract is defined here.
+
+## Accessibility and scope
+
+Buttons have accessible names and keyboard focus; status and errors are announced. Freehand drawing and handle editing are desktop pointer workflows, **not fully keyboard-accessible selection**. Provide an equivalent list/table workflow in the host where required. Full touch editing is deferred.
+
+Existing maps are unchanged when these optional components/hooks are absent. Selection preserves prior popup settings and suppresses map clicks and popups only while drawing and on selection handles. It releases its overlays and highlight handles when unmounted, without destroying app-owned data layers.
+
+## Props
+
+<ArgTypes of={ToolbarStories} />
