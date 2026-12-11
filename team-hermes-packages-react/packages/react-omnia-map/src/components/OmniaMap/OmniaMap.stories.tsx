@@ -1,13 +1,8 @@
-import Viewpoint from '@arcgis/core/Viewpoint'
+import type { ArcgisMap } from '@arcgis/map-components/components/arcgis-map'
 import type { Meta, StoryObj } from '@storybook/react-vite'
 import { useMemo, useState } from 'react'
-import '@arcgis/map-components/components/arcgis-zoom'
-import '@arcgis/map-components/components/arcgis-home'
-import '@arcgis/map-components/components/arcgis-layer-list'
-import '@arcgis/map-components/components/arcgis-expand'
 
-import { OmniaMap } from '@/components'
-import { getLayersExtent } from '@/helpers/layers-extent'
+import { OmniaMap, OmniaMapToolbar } from '@/components'
 import { PUBLIC_WEB_MAP_ID, PUBLIC_BASE_MAPS, snippet } from '@/stories/helpers.ts'
 import {
   DEFAULT_VISIBLE_REFERENCE_LAYERS,
@@ -23,7 +18,7 @@ import sampleDataSource from '@/stories/sample-data.ts?raw'
 const STORY_MAP_HEIGHT = '95vh'
 const DOCS_MAP_HEIGHT = 480
 
-const meta = {
+const meta: Meta<typeof OmniaMap> = {
   title: 'Map/OmniaMap',
   component: OmniaMap,
   parameters: { layout: 'fullscreen' },
@@ -168,6 +163,7 @@ export const HideWebMapLayers: Story = {
 }
 
 function OnMapControlsExample(args: Story['args']) {
+  const [parent, setParent] = useState<ArcgisMap | null>(null)
   const cities = useMemo(() => createPlacesLayer(NORWEGIAN_CITIES.slice(0, 3), { title: 'Cities' }), [])
   const hubs = useMemo(
     () => createPlacesLayer(NORWEGIAN_CITIES.slice(3), { title: 'Northern hubs', color: '#d9534f' }),
@@ -175,52 +171,22 @@ function OnMapControlsExample(args: Story['args']) {
   )
   const layers = useMemo(() => [cities, hubs], [cities, hubs])
 
-  const homeViewpoint = useMemo(() => {
-    const extent = getLayersExtent(layers)
-    return extent ? new Viewpoint({ targetGeometry: extent }) : undefined
-  }, [layers])
-
   return (
-    <OmniaMap {...args} itemId={PUBLIC_WEB_MAP_ID} layers={layers} hideWebMapLayers>
-      <div className="flex flex-col gap-1" slot="top-left">
-        <arcgis-zoom layout="vertical" />
-        <arcgis-home viewpoint={homeViewpoint} />
-      </div>
-      <arcgis-expand slot="top-right" mode="floating" expand-tooltip="Layer list">
-        <arcgis-layer-list />
-      </arcgis-expand>
+    <OmniaMap {...args} ref={setParent} itemId={PUBLIC_WEB_MAP_ID} layers={layers} hideWebMapLayers>
+      <OmniaMapToolbar parent={parent} />
     </OmniaMap>
   )
 }
 
 export const OnMapControls: Story = {
   render: (args) => <OnMapControlsExample {...args} />,
-  parameters: snippet(`import Viewpoint from '@arcgis/core/Viewpoint'
-import { getLayersExtent, OmniaMap } from '@team-hermes/react-omnia-map'
+  parameters: snippet(`import type { ArcgisMap } from '@arcgis/map-components/components/arcgis-map'
+import { OmniaMap, OmniaMapToolbar } from '@team-hermes/react-omnia-map'
 
-// Each ArcGIS component must be imported once to register its custom element.
-// This can be done in each relevant component, or ahead of time in a top-level module,
-// if you know which components you will use.
-// If a component is not imported, it will generally just show an empty placeholder or fail silently.
-import '@arcgis/map-components/components/arcgis-zoom'
-import '@arcgis/map-components/components/arcgis-home'
-import '@arcgis/map-components/components/arcgis-expand'
-import '@arcgis/map-components/components/arcgis-layer-list'
+const [parent, setParent] = useState<ArcgisMap | null>(null)
 
-// The home button returns to the extent of the layers.
-const homeViewpoint = useMemo(() => {
-  const extent = getLayersExtent(layers)
-  return extent ? new Viewpoint({ targetGeometry: extent }) : undefined
-}, [layers])
-
-<OmniaMap itemId="<your web map id>" layers={layers} hideWebMapLayers>
-  <div slot="top-left">
-    <arcgis-zoom layout="vertical" />
-    <arcgis-home viewpoint={homeViewpoint} />
-  </div>
-  <arcgis-expand slot="top-right" mode="floating" expand-tooltip="Layer list">
-    <arcgis-layer-list />
-  </arcgis-expand>
+<OmniaMap ref={setParent} itemId="<your web map id>" layers={layers} hideWebMapLayers>
+  <OmniaMapToolbar parent={parent} />
 </OmniaMap>`),
 }
 

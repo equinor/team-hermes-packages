@@ -205,6 +205,9 @@ importers:
       '@arcgis/map-components':
         specifier: ^5.1.27
         version: 5.1.27(@arcgis/core@5.1.27)(@esri/calcite-components@5.2.0(luxon@3.7.2))
+      '@equinor/eds-icons':
+        specifier: ^1.5.1
+        version: 1.5.1
       '@esri/calcite-components':
         specifier: ^5.2.0
         version: 5.2.0(luxon@3.7.2)

@@ -10,6 +10,7 @@ import { useRef } from 'react'
 
 import { backingMapKey } from '@/helpers/backing-map-key'
 import { resolveInitialFitLayers } from '@/helpers/initial-fit-layers'
+import { selectionOverlayLayers, trackMapClick } from '@/helpers/selection-interaction'
 import { useForwardedElementState } from '@/hooks/useForwardedElementState'
 import { useInitialFitToLayers } from '@/hooks/useInitialFitToLayers'
 import { useReconcileLayers } from '@/hooks/useReconcileLayers'
@@ -71,15 +72,17 @@ export function OmniaMap({
     if (!hideWebMapLayers) return
     const { layer } = event.detail
     const isOperationalLayer = event.target.map?.layers.includes(layer) ?? false
-    if (isOperationalLayer && !layers.includes(layer)) layer.visible = false
+    if (isOperationalLayer && !layers.includes(layer) && !selectionOverlayLayers.has(layer)) layer.visible = false
   }
 
   async function handleViewClick(event: TargetedEvent<ArcgisMap, ClickEvent>) {
+    const click = ++latestClick.current
+    const tracked = trackMapClick(event.target, event.detail)
+    if (!tracked) return
     arcgisMapProps.onarcgisViewClick?.(event)
     onMapClick?.(event.detail.mapPoint, event.detail)
 
     if (!onLayerClick) return
-    const click = ++latestClick.current
     if (layers.length === 0) {
       onLayerClick(null, null)
       return
@@ -92,7 +95,7 @@ export function OmniaMap({
       return
     }
     // A newer click supersedes this one, so results are reported in click order.
-    if (click !== latestClick.current) return
+    if (click !== latestClick.current || tracked.stale()) return
     const hit = response.results.find((result): result is GraphicHit => result.type === 'graphic')
     const layer = hit ? (layers.find((candidate) => candidate === hit.graphic.layer) ?? null) : null
     onLayerClick(layer, hit ?? null)
