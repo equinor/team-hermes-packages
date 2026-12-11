@@ -341,6 +341,54 @@ describe('MapSelectionController', () => {
     await vi.waitFor(() => expect(onChange.mock.lastCall?.[0].count).toBe(0))
   })
 
+  it('does not publish an unchanged result after a newer selection has started', async () => {
+    const layer = new FeatureLayer({
+      source: [],
+      objectIdField: 'id',
+      geometryType: 'point',
+      spatialReference: { wkid: 4326 },
+      fields: [{ name: 'id', type: 'oid' }],
+    })
+    vi.spyOn(layer, 'load').mockResolvedValue(layer)
+    const query = vi.spyOn(layer, 'queryObjectIds').mockResolvedValue([1])
+    const { controller, notify } = setup(layer)
+    await controller.select(polygon())
+
+    let resolveStale: (ids: number[]) => void = () => {}
+    let resolveLatest: (ids: number[]) => void = () => {}
+    query
+      .mockImplementationOnce(() => new Promise((resolve) => (resolveStale = resolve)))
+      .mockImplementationOnce(() => new Promise((resolve) => (resolveLatest = resolve)))
+    const stale = controller.select(polygon())
+    await vi.waitFor(() => expect(query).toHaveBeenCalledTimes(2))
+    const latest = controller.select(polygon(5))
+    await vi.waitFor(() => expect(query).toHaveBeenCalledTimes(3))
+
+    resolveStale([1])
+    await stale
+    expect(notify.mock.lastCall?.[0].status).toBe('selecting')
+
+    resolveLatest([1])
+    await latest
+    expect(notify.mock.lastCall?.[0].status).toBe('ready')
+    expect(corners(notify.mock.lastCall?.[0].selection.geometry)).toEqual(['0 0', '0 4', '5 0', '5 4'])
+  })
+
+  it('waits for a selected layer to be added before requesting its layer view', async () => {
+    const { controller, map, layer, parent, highlight } = setup()
+    const whenLayerView = vi.spyOn(parent, 'whenLayerView')
+    map.remove(layer)
+    const pending = controller.select(polygon())
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(whenLayerView).not.toHaveBeenCalled()
+
+    map.add(layer)
+    await pending
+    expect(whenLayerView).toHaveBeenCalledWith(layer)
+    expect(highlight).toHaveBeenCalledOnce()
+  })
+
   it('refreshes selection when zooming across a layer scale range', async () => {
     const layer = new FeatureLayer({
       source: [new Graphic({ geometry: new Point({ longitude: 2, latitude: 2 }) })],
@@ -411,6 +459,29 @@ describe('MapSelectionController', () => {
     expect(notify.mock.lastCall?.[0]).toMatchObject({ status: 'error', error: crossingError, unapplied: true })
     expect(notify.mock.lastCall?.[0].selection.geometry?.toJSON()).toEqual(committed?.toJSON())
     expect(corners(shown())).toEqual(crossingOutline)
+  })
+
+  it('refreshes committed results when a layer changes during a drag ending in a crossing outline', async () => {
+    const { controller, layer, notify, onChange, drag, shown } = setup()
+    await controller.select(polygon())
+    const committed = onChange.mock.lastCall?.[0].geometry
+
+    drag('start', [4, 4])
+    drag('update', [4, 4], [4, -2])
+    layer.visible = false
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(onChange).toHaveBeenCalledOnce()
+    drag('end', [4, 4], [4, -2])
+
+    await vi.waitFor(() => expect(onChange).toHaveBeenCalledTimes(2))
+    expect(notify.mock.lastCall?.[0]).toMatchObject({
+      status: 'error',
+      error: crossingError,
+      unapplied: true,
+      selection: { count: 0 },
+    })
+    expect(notify.mock.lastCall?.[0].selection.geometry?.toJSON()).toEqual(committed?.toJSON())
+    expect(corners(shown())).toEqual(['0 0', '0 4', '4 -2', '4 0'])
   })
 
   it('reports a failed refresh without replacing an unapplied outline', async () => {
@@ -690,6 +761,7 @@ describe('MapSelectionController', () => {
       graphics: [new Graphic({ geometry: new Point({ longitude: 2, latitude: 2 }) })],
     })
     const { controller, parent, highlight } = setup(first)
+    parent.view.map?.add(second)
     controller.setLayers([first, second])
     type LayerView = Awaited<ReturnType<ArcgisMap['whenLayerView']>>
     let resolveSecond: (layerView: LayerView) => void = () => {}

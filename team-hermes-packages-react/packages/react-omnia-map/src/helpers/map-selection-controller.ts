@@ -1,6 +1,6 @@
 import type { ResourceHandle } from '@arcgis/core/core/Handles'
 import { isAbortError } from '@arcgis/core/core/promiseUtils'
-import { watch } from '@arcgis/core/core/reactiveUtils'
+import { watch, whenOnce } from '@arcgis/core/core/reactiveUtils'
 import { execute as difference } from '@arcgis/core/geometry/operators/differenceOperator'
 import Point from '@arcgis/core/geometry/Point'
 import type Polygon from '@arcgis/core/geometry/Polygon'
@@ -295,13 +295,19 @@ export class MapSelectionController {
       this.requestedGeometry = geometry
       if (!preserveUnapplied) this.showArea(geometry)
       const selection = await selectMapLayers(this.layers, geometry, request.signal, this.view.scale)
+      request.signal.throwIfAborted()
       const changed = !sameSelection(selection, this.state.selection)
       if (changed) {
         const targets = selection.layers.flatMap((item) => {
           const targets = item.type === 'feature' ? [...item.objectIds] : [...item.graphics]
           return targets.length === 0 ? [] : [{ layer: item.layer, targets }]
         })
-        const layerViews = await Promise.all(targets.map(({ layer }) => this.parent.whenLayerView(layer)))
+        const layerViews = await Promise.all(
+          targets.map(async ({ layer }) => {
+            await whenOnce(() => this.map.allLayers.includes(layer), request.signal)
+            return this.parent.whenLayerView(layer)
+          })
+        )
         request.signal.throwIfAborted()
         targets.forEach(({ targets: selected }, index) => {
           nextHighlights.push(layerViews[index].highlight(selected))
@@ -344,6 +350,7 @@ export class MapSelectionController {
     }
     this.request?.abort()
     this.publish({ status: 'error', error: CROSSING_OUTLINE, unapplied: true })
+    if (this.state.selection.geometry) void this.calculate(this.state.selection.geometry, true)
   }
 
   private report = (error: unknown) => {

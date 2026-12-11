@@ -82,13 +82,36 @@ export function usePanels(root: RefObject<HTMLElement | null>) {
 
   useEffect(() => {
     if (!open) return
+    const insidePresses = new WeakSet<PointerEvent>()
+    const markInside = (event: PointerEvent) => {
+      insidePresses.add(event)
+    }
     const closeOutside = (event: PointerEvent) => {
       const toolbarRoot = root.current
-      if (!toolbarRoot || !event.composedPath().includes(toolbarRoot)) setOpen(null)
+      if (!toolbarRoot) {
+        setOpen(null)
+        return
+      }
+      const path = event.composedPath()
+      if (path.includes(toolbarRoot)) return
+
+      const rootNode = toolbarRoot.getRootNode()
+      if (rootNode instanceof ShadowRoot && path.includes(rootNode.host)) {
+        queueMicrotask(() => {
+          if (!insidePresses.has(event)) setOpen(null)
+        })
+        return
+      }
+      setOpen(null)
     }
+    const toolbarRoot = root.current
+    toolbarRoot?.addEventListener('pointerdown', markInside, true)
     // Capture phase, so map interactions that stop propagation still close the panel.
     document.addEventListener('pointerdown', closeOutside, true)
-    return () => document.removeEventListener('pointerdown', closeOutside, true)
+    return () => {
+      toolbarRoot?.removeEventListener('pointerdown', markInside, true)
+      document.removeEventListener('pointerdown', closeOutside, true)
+    }
   }, [open, root])
 
   const onKeyDown = (event: { key: string }) => {

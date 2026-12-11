@@ -66,6 +66,43 @@ describe('selection outline', () => {
     ).toBe(true)
   })
 
+  it('detects intersections between distinct rings', () => {
+    const outer = [
+      [-5, -5],
+      [5, -5],
+      [5, 5],
+      [-5, 5],
+    ]
+    const enclosedHole = [
+      [-2, -2],
+      [2, -2],
+      [2, 2],
+      [-2, 2],
+    ]
+    const crossingHole = [
+      [-2, -2],
+      [6, -2],
+      [6, 2],
+      [-2, 2],
+    ]
+
+    expect(outlineCrosses(new Polygon({ spatialReference: { wkid: 4326 }, rings: [outer, enclosedHole] }))).toBe(false)
+    expect(outlineCrosses(new Polygon({ spatialReference: { wkid: 4326 }, rings: [outer, crossingHole] }))).toBe(true)
+  })
+
+  it('completes a 12,000-point freehand outline without a quadratic scan', () => {
+    const points = Array.from({ length: 12_000 }, (_, i) => {
+      const angle = (i / 12_000) * Math.PI * 2
+      return [Math.cos(angle), Math.sin(angle)]
+    })
+    const started = Date.now()
+
+    const result = freehandOutline(outline(points), 0.001)
+    expect(result.crosses).toBe(false)
+    expect(result.polygon.rings[0].length).toBeLessThan(points.length)
+    expect(Date.now() - started).toBeLessThan(3_000)
+  })
+
   it('keeps a figure eight as drawn and reports that it crosses', () => {
     const points = Array.from({ length: 80 }, (_, i) => {
       const t = (i / 80) * Math.PI * 2
