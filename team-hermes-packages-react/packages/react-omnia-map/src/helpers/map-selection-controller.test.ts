@@ -361,6 +361,41 @@ describe('MapSelectionController', () => {
     await vi.waitFor(() => expect(onChange.mock.lastCall?.[0].count).toBe(1))
   })
 
+  it('refreshes only when a layer or ancestor scale range changes effective visibility', async () => {
+    const layer = new FeatureLayer({
+      source: [new Graphic({ geometry: new Point({ longitude: 2, latitude: 2 }) })],
+      objectIdField: 'id',
+      geometryType: 'point',
+      fields: [{ name: 'id', type: 'oid' }],
+      minScale: 1_000,
+    })
+    const group = new GroupLayer({ layers: [layer], minScale: 1_000 })
+    vi.spyOn(layer, 'load').mockResolvedValue(layer)
+    const query = vi.spyOn(layer, 'queryObjectIds').mockResolvedValue([1])
+    const { controller, view, onChange } = setup(layer, group)
+    await controller.select(polygon())
+    expect(query).toHaveBeenCalledOnce()
+
+    view.scale = 750
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(query).toHaveBeenCalledOnce()
+
+    layer.minScale = 600
+    await vi.waitFor(() => expect(onChange.mock.lastCall?.[0].count).toBe(0))
+    layer.minScale = 1_000
+    await vi.waitFor(() => expect(onChange.mock.lastCall?.[0].count).toBe(1))
+
+    group.minScale = 600
+    await vi.waitFor(() => expect(onChange.mock.lastCall?.[0].count).toBe(0))
+    group.minScale = 1_000
+    await vi.waitFor(() => expect(onChange.mock.lastCall?.[0].count).toBe(1))
+
+    group.maxScale = 800
+    await vi.waitFor(() => expect(onChange.mock.lastCall?.[0].count).toBe(0))
+    group.maxScale = 700
+    await vi.waitFor(() => expect(onChange.mock.lastCall?.[0].count).toBe(1))
+  })
+
   it('refreshes committed selection when layers change without replacing an unapplied outline', async () => {
     const { controller, layer, notify, onChange, dragTo, shown } = setup()
     await controller.select(polygon())
@@ -376,6 +411,45 @@ describe('MapSelectionController', () => {
     expect(notify.mock.lastCall?.[0]).toMatchObject({ status: 'error', error: crossingError, unapplied: true })
     expect(notify.mock.lastCall?.[0].selection.geometry?.toJSON()).toEqual(committed?.toJSON())
     expect(corners(shown())).toEqual(crossingOutline)
+  })
+
+  it('reports a failed refresh without replacing an unapplied outline', async () => {
+    const layer = new FeatureLayer({
+      source: [new Graphic({ geometry: new Point({ longitude: 2, latitude: 2 }) })],
+      objectIdField: 'id',
+      geometryType: 'point',
+      fields: [{ name: 'id', type: 'oid' }],
+    })
+    vi.spyOn(layer, 'load').mockResolvedValue(layer)
+    const query = vi.spyOn(layer, 'queryObjectIds').mockResolvedValue([1])
+    const { controller, notify, onChange, dragTo, shown } = setup(layer)
+    const loggedError = vi.spyOn(console, 'error').mockImplementation(() => {})
+    await controller.select(polygon())
+    const committed = onChange.mock.lastCall?.[0].geometry
+
+    dragTo([4, 4], [4, -2])
+    const crossingOutline = corners(shown())
+    query.mockRejectedValueOnce(new Error('refresh failed'))
+    layer.definitionExpression = 'id = 1'
+
+    await vi.waitFor(() =>
+      expect(notify.mock.lastCall?.[0]).toMatchObject({
+        status: 'error',
+        error: expect.stringContaining('refresh failed'),
+        unapplied: true,
+      })
+    )
+    expect(notify.mock.lastCall?.[0].error).toContain('crosses itself')
+    expect(notify.mock.lastCall?.[0].selection.geometry?.toJSON()).toEqual(committed?.toJSON())
+    expect(corners(shown())).toEqual(crossingOutline)
+    expect(loggedError).toHaveBeenCalledWith('Cannot update map selection.', expect.any(Error))
+
+    layer.definitionExpression = 'id = 2'
+    await vi.waitFor(() =>
+      expect(notify.mock.lastCall?.[0].error).toBe(
+        'The outline crosses itself. Drag the points so it encloses one area, or undo.'
+      )
+    )
   })
 
   it('updates an active area when a selectable child group is hidden or shown', async () => {
