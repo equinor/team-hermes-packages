@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.0.2](https://github.com/equinor/team-hermes-packages/compare/team-hermes-fastapi-error-handling-v1.0.1...team-hermes-fastapi-error-handling-v1.0.2) (2026-12-11)
+
+
+### Bug Fixes
+
+* Forward status code of response even when response is falsy / an error ([51f3cc9](https://github.com/equinor/team-hermes-packages/commit/51f3cc9eade851b34e41065462a8c2761dd55134))
+
 ## [1.0.1](https://github.com/equinor/team-hermes-packages/compare/team-hermes-fastapi-error-handling-v1.0.0...team-hermes-fastapi-error-handling-v1.0.1) (2026-11-19)
 
 

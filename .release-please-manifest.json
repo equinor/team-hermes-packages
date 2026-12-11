@@ -6,7 +6,7 @@
   "team-hermes-packages-python/validation": "1.0.1",
   "team-hermes-packages-python/authorization": "1.0.1",
   "team-hermes-packages-python/odata-query": "1.0.1",
-  "team-hermes-packages-python/fastapi-error-handling": "1.0.1",
+  "team-hermes-packages-python/fastapi-error-handling": "1.0.2",
   "team-hermes-packages-python/fastapi-query": "1.0.1",
   "team-hermes-packages-python/sqlalchemy-core": "1.0.1",
   "team-hermes-packages-python/sqlalchemy-repository": "1.0.1",
