@@ -18,6 +18,97 @@ const within = (a: Coordinate, b: Coordinate, p: Coordinate) =>
   Math.min(a[1], b[1]) <= p[1] &&
   p[1] <= Math.max(a[1], b[1])
 
+type Segment = {
+  index: number
+  a: Coordinate
+  b: Coordinate
+  minX: number
+  maxX: number
+  minY: number
+  maxY: number
+}
+
+type SegmentIndex = {
+  segments: Segment[]
+  root: SegmentNode | null
+}
+
+type SegmentNode = {
+  minX: number
+  maxX: number
+  minY: number
+  maxY: number
+  segments?: Segment[]
+  left?: SegmentNode
+  right?: SegmentNode
+}
+
+const SEGMENTS_PER_LEAF = 8
+
+/** Median-split bounding-volume hierarchy to prune segment pairs whose boxes cannot meet. */
+function buildSegmentNode(segments: Segment[]): SegmentNode {
+  const bounds = segments.reduce(
+    (node, segment) => ({
+      minX: Math.min(node.minX, segment.minX),
+      maxX: Math.max(node.maxX, segment.maxX),
+      minY: Math.min(node.minY, segment.minY),
+      maxY: Math.max(node.maxY, segment.maxY),
+    }),
+    { minX: Infinity, maxX: -Infinity, minY: Infinity, maxY: -Infinity }
+  )
+  if (segments.length <= SEGMENTS_PER_LEAF) return { ...bounds, segments }
+
+  const splitOnX = bounds.maxX - bounds.minX >= bounds.maxY - bounds.minY
+  segments.sort((a, b) => (splitOnX ? a.minX + a.maxX - b.minX - b.maxX : a.minY + a.maxY - b.minY - b.maxY))
+  const middle = Math.floor(segments.length / 2)
+  return {
+    ...bounds,
+    left: buildSegmentNode(segments.slice(0, middle)),
+    right: buildSegmentNode(segments.slice(middle)),
+  }
+}
+
+function segmentIndex(points: Coordinate[]): SegmentIndex {
+  const segments = points.map((a, index): Segment => {
+    const b = points[(index + 1) % points.length]
+    return {
+      index,
+      a,
+      b,
+      minX: Math.min(a[0], b[0]),
+      maxX: Math.max(a[0], b[0]),
+      minY: Math.min(a[1], b[1]),
+      maxY: Math.max(a[1], b[1]),
+    }
+  })
+  return { segments, root: segments.length ? buildSegmentNode(segments.slice()) : null }
+}
+
+function overlappingSegments(node: SegmentNode | null, segment: Segment, result: Segment[]) {
+  if (
+    !node ||
+    node.minX > segment.maxX ||
+    node.maxX < segment.minX ||
+    node.minY > segment.maxY ||
+    node.maxY < segment.minY
+  )
+    return
+  if (node.segments) {
+    for (const candidate of node.segments) {
+      if (
+        candidate.minX <= segment.maxX &&
+        candidate.maxX >= segment.minX &&
+        candidate.minY <= segment.maxY &&
+        candidate.maxY >= segment.minY
+      )
+        result.push(candidate)
+    }
+    return
+  }
+  overlappingSegments(node.left ?? null, segment, result)
+  overlappingSegments(node.right ?? null, segment, result)
+}
+
 /** Where segments ab and cd cross or touch, if they do. */
 function meeting(a: Coordinate, b: Coordinate, c: Coordinate, d: Coordinate): Coordinate | null {
   const ta = turn(c, d, a)
@@ -38,14 +129,31 @@ function meeting(a: Coordinate, b: Coordinate, c: Coordinate, d: Coordinate): Co
 /** First crossing between non-adjacent edges of an open ring, as edge indexes and the shared point. */
 function firstCrossing(points: Coordinate[]) {
   const n = points.length
-  for (let i = 0; i < n; i++) {
-    for (let j = i + 2; j < n; j++) {
-      if (i === 0 && j === n - 1) continue
-      const at = meeting(points[i], points[i + 1], points[j], points[(j + 1) % n])
-      if (at) return { i, j, at }
+  const index = segmentIndex(points)
+  for (const segment of index.segments) {
+    const candidates: Segment[] = []
+    overlappingSegments(index.root, segment, candidates)
+    candidates.sort((a, b) => a.index - b.index)
+    for (const candidate of candidates) {
+      if (candidate.index <= segment.index) continue
+      if (candidate.index === segment.index + 1 || (segment.index === 0 && candidate.index === n - 1)) continue
+      const at = meeting(segment.a, segment.b, candidate.a, candidate.b)
+      if (at) return { i: segment.index, j: candidate.index, at }
     }
   }
   return null
+}
+
+function ringsCross(first: Coordinate[], second: Coordinate[]) {
+  const index = segmentIndex(second)
+  for (const segment of segmentIndex(first).segments) {
+    const candidates: Segment[] = []
+    overlappingSegments(index.root, segment, candidates)
+    for (const candidate of candidates) {
+      if (meeting(segment.a, segment.b, candidate.a, candidate.b)) return true
+    }
+  }
+  return false
 }
 
 /** Splits an open ring at its crossings into loops that do not cross themselves. */
@@ -88,9 +196,13 @@ const withoutStraightStart = (polygon: Polygon, tolerance: number) =>
     )
   )
 
-/** Whether any ring of the outline crosses or touches itself. */
+/** Whether rings cross or touch themselves or each other. */
 export function outlineCrosses(polygon: Polygon) {
-  return polygon.rings.some((ring) => firstCrossing(openRing(ring)) !== null)
+  const rings = polygon.rings.map(openRing)
+  return (
+    rings.some((ring) => firstCrossing(ring) !== null) ||
+    rings.some((ring, i) => rings.slice(i + 1).some((other) => ringsCross(ring, other)))
+  )
 }
 
 /**

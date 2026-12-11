@@ -187,6 +187,28 @@ describe('OmniaMapToolbar', () => {
     host.remove()
   })
 
+  it('keeps panels open for pointer presses inside a closed shadow root', async () => {
+    const host = document.createElement('div')
+    const shadowRoot = host.attachShadow({ mode: 'closed' })
+    document.body.append(host)
+    const { container } = render(<OmniaMapToolbar parent={mapElement()} />, { container: shadowRoot })
+    const button = container.querySelector<HTMLButtonElement>('button[aria-label="Layers"]')
+    const panel = container.querySelector<HTMLElement>('[aria-label="Layers"][role="region"]')
+    if (!button || !panel) throw new Error('Missing layer controls')
+
+    fireEvent.click(button)
+    await act(async () => {
+      panel.dispatchEvent(new Event('pointerdown', { bubbles: true, composed: true }))
+    })
+    expect(button.getAttribute('aria-expanded')).toBe('true')
+
+    await act(async () => {
+      document.body.dispatchEvent(new Event('pointerdown', { bubbles: true, composed: true }))
+    })
+    expect(button.getAttribute('aria-expanded')).toBe('false')
+    host.remove()
+  })
+
   it('opens one panel at a time and mounts the basemap gallery on first use', async () => {
     const { container } = render(<OmniaMapToolbar parent={mapElement()} />)
     const layers = screen.getByRole('button', { name: 'Layers' })
