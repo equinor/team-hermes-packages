@@ -1,6 +1,6 @@
 import Polygon from '@arcgis/core/geometry/Polygon'
 import type { ArcgisMap } from '@arcgis/map-components/components/arcgis-map'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test'
 
 import { OmniaMapToolbar } from '@/components/OmniaMapToolbar/OmniaMapToolbar'
@@ -64,6 +64,10 @@ describe('OmniaMapToolbar', () => {
     const element = mapElement()
     const selection = { ...controls(), ready: true, status: 'ready' as const }
     const { rerender } = render(<OmniaMapToolbar parent={element} selection={selection} />)
+    const statusRegion = screen.getByRole('status')
+    const alertRegion = screen.getByRole('alert')
+    expect(statusRegion.textContent).toBe('')
+    expect(alertRegion.textContent).toBe('')
     fireEvent.click(screen.getByRole('button', { name: 'Draw selection' }))
     expect(selection.draw).toHaveBeenCalledOnce()
 
@@ -87,7 +91,10 @@ describe('OmniaMapToolbar', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Clear selection' }))
     expect(selection.clear).toHaveBeenCalledOnce()
     rerender(<OmniaMapToolbar parent={element} selection={{ ...selection, status: 'error', error: 'Query failed' }} />)
-    expect(screen.getByRole('alert').textContent).toBe('Query failed')
+    expect(screen.getByRole('status')).toBe(statusRegion)
+    expect(screen.getByRole('alert')).toBe(alertRegion)
+    expect(statusRegion.textContent).toBe('')
+    expect(alertRegion.textContent).toBe('Query failed')
 
     const crossing = { ...selection, status: 'error' as const, error: 'The outline crosses itself.', unapplied: true }
     rerender(<OmniaMapToolbar parent={element} selection={crossing} />)
@@ -156,6 +163,28 @@ describe('OmniaMapToolbar', () => {
     expect(panel?.hidden).toBe(false)
     fireEvent.pointerDown(document.body)
     expect(button.getAttribute('aria-expanded')).toBe('false')
+  })
+
+  it('keeps panels open for pointer presses inside an open shadow root', async () => {
+    const host = document.createElement('div')
+    const shadowRoot = host.attachShadow({ mode: 'open' })
+    document.body.append(host)
+    const { container } = render(<OmniaMapToolbar parent={mapElement()} />, { container: shadowRoot })
+    const button = container.querySelector<HTMLButtonElement>('button[aria-label="Layers"]')
+    const panel = container.querySelector<HTMLElement>('[aria-label="Layers"][role="region"]')
+    if (!button || !panel) throw new Error('Missing layer controls')
+
+    fireEvent.click(button)
+    await act(async () => {
+      panel.dispatchEvent(new Event('pointerdown', { bubbles: true, composed: true }))
+    })
+    expect(button.getAttribute('aria-expanded')).toBe('true')
+
+    await act(async () => {
+      document.body.dispatchEvent(new Event('pointerdown', { bubbles: true, composed: true }))
+    })
+    expect(button.getAttribute('aria-expanded')).toBe('false')
+    host.remove()
   })
 
   it('opens one panel at a time and mounts the basemap gallery on first use', async () => {

@@ -1,3 +1,4 @@
+import Accessor from '@arcgis/core/core/Accessor'
 import { execute as simplify } from '@arcgis/core/geometry/operators/simplifyOperator'
 import Point from '@arcgis/core/geometry/Point'
 import Polygon from '@arcgis/core/geometry/Polygon'
@@ -73,22 +74,24 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-function setup(
-  layer = new GraphicsLayer({
+function setup<T extends GraphicsLayer | FeatureLayer = GraphicsLayer>(
+  layer: T = new GraphicsLayer({
     graphics: [new Graphic({ geometry: new Point({ longitude: 2, latitude: 2 }) })],
-  }),
-  mapLayer: GraphicsLayer | GroupLayer = layer
+  }) as T,
+  mapLayer: GraphicsLayer | FeatureLayer | GroupLayer = layer
 ) {
   const map = new Map({ layers: [mapLayer] })
   const container = document.createElement('div')
   container.innerHTML = '<div class="esri-view-surface"></div>'
   const handlers = new globalThis.Map<string, (event: object) => void>()
-  const view = {
+  const FakeView = Accessor.createSubclass({ properties: { scale: {} } })
+  const view = Object.assign(new FakeView(), {
     container,
     map,
     spatialReference: polygon().spatialReference,
     visibleArea: polygon(8),
     resolution: 0.01,
+    scale: 500,
     popupEnabled: false,
     closePopup: vi.fn(),
     on(name: string, handler: (event: object) => void) {
@@ -97,7 +100,7 @@ function setup(
     },
     toMap: ({ x, y }: { x: number; y: number }) =>
       new Point({ x: x / 100, y: y / 100, spatialReference: { wkid: 4326 } }),
-  }
+  })
   const remove = vi.fn()
   const highlight = vi.fn(() => ({ remove }))
   const parent = { view, whenLayerView: vi.fn(async () => ({ highlight })) } as unknown as ArcgisMap
@@ -338,6 +341,43 @@ describe('MapSelectionController', () => {
     await vi.waitFor(() => expect(onChange.mock.lastCall?.[0].count).toBe(0))
   })
 
+  it('refreshes selection when zooming across a layer scale range', async () => {
+    const layer = new FeatureLayer({
+      source: [new Graphic({ geometry: new Point({ longitude: 2, latitude: 2 }) })],
+      objectIdField: 'id',
+      geometryType: 'point',
+      fields: [{ name: 'id', type: 'oid' }],
+      minScale: 1_000,
+    })
+    vi.spyOn(layer, 'load').mockResolvedValue(layer)
+    vi.spyOn(layer, 'queryObjectIds').mockResolvedValue([1])
+    const { controller, view, onChange } = setup(layer)
+    await controller.select(polygon())
+    expect(onChange.mock.lastCall?.[0].count).toBe(1)
+
+    view.scale = 1_500
+    await vi.waitFor(() => expect(onChange.mock.lastCall?.[0].count).toBe(0))
+    view.scale = 500
+    await vi.waitFor(() => expect(onChange.mock.lastCall?.[0].count).toBe(1))
+  })
+
+  it('refreshes committed selection when layers change without replacing an unapplied outline', async () => {
+    const { controller, layer, notify, onChange, dragTo, shown } = setup()
+    await controller.select(polygon())
+    const committed = onChange.mock.lastCall?.[0].geometry
+
+    dragTo([4, 4], [4, -2])
+    expect(notify.mock.lastCall?.[0]).toMatchObject({ status: 'error', error: crossingError, unapplied: true })
+    const crossingOutline = corners(shown())
+
+    layer.visible = false
+    await vi.waitFor(() => expect(notify.mock.lastCall?.[0].selection.count).toBe(0))
+
+    expect(notify.mock.lastCall?.[0]).toMatchObject({ status: 'error', error: crossingError, unapplied: true })
+    expect(notify.mock.lastCall?.[0].selection.geometry?.toJSON()).toEqual(committed?.toJSON())
+    expect(corners(shown())).toEqual(crossingOutline)
+  })
+
   it('updates an active area when a selectable child group is hidden or shown', async () => {
     const layer = new GraphicsLayer({
       graphics: [new Graphic({ geometry: new Point({ longitude: 2, latitude: 2 }) })],
@@ -566,5 +606,33 @@ describe('MapSelectionController', () => {
     await pending
     expect(highlight).not.toHaveBeenCalled()
     expect(onChange).not.toHaveBeenCalled()
+  })
+
+  it('does not create highlights until all layer views resolve and cancellation is checked', async () => {
+    const first = new GraphicsLayer({
+      graphics: [new Graphic({ geometry: new Point({ longitude: 1, latitude: 1 }) })],
+    })
+    const second = new GraphicsLayer({
+      graphics: [new Graphic({ geometry: new Point({ longitude: 2, latitude: 2 }) })],
+    })
+    const { controller, parent, highlight } = setup(first)
+    controller.setLayers([first, second])
+    type LayerView = Awaited<ReturnType<ArcgisMap['whenLayerView']>>
+    let resolveSecond: (layerView: LayerView) => void = () => {}
+    const whenLayerView = vi.spyOn(parent, 'whenLayerView').mockImplementation((layer) =>
+      layer === second
+        ? new Promise<LayerView>((resolve) => {
+            resolveSecond = resolve
+          })
+        : (Promise.resolve({ highlight }) as never)
+    )
+
+    const pending = controller.select(polygon())
+    await vi.waitFor(() => expect(whenLayerView).toHaveBeenCalledTimes(2))
+    controller.clear()
+    resolveSecond({ highlight } as never)
+    await pending
+
+    expect(highlight).not.toHaveBeenCalled()
   })
 })

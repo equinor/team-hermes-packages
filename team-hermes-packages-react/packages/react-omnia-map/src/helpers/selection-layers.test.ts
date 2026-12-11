@@ -160,6 +160,34 @@ describe('selectMapLayers', () => {
     expect(query).toHaveBeenCalledOnce()
   })
 
+  it('ignores layers and groups outside their scale-dependent visibility range', async () => {
+    const graphics = new GraphicsLayer({ graphics: [point(1, 1)] })
+    const feature = new FeatureLayer({
+      source: [point(1, 1)],
+      objectIdField: 'id',
+      geometryType: 'point',
+      fields: [{ name: 'id', type: 'oid' }],
+      minScale: 1_000,
+      maxScale: 100,
+    })
+    vi.spyOn(feature, 'load').mockResolvedValue(feature)
+    const query = vi.spyOn(feature, 'queryObjectIds').mockResolvedValue([1])
+    const group = new GroupLayer({ layers: [graphics, feature] })
+    const layers = [graphics, feature] as const
+
+    expect((await selectMapLayers(layers, polygon(), signal(), 1_500)).count).toBe(1)
+    expect((await selectMapLayers(layers, polygon(), signal(), 50)).count).toBe(1)
+    expect(query).not.toHaveBeenCalled()
+
+    group.minScale = 1_000
+    group.maxScale = 100
+    expect((await selectMapLayers(layers, polygon(), signal(), 1_500)).count).toBe(0)
+    expect((await selectMapLayers(layers, polygon(), signal(), 50)).count).toBe(0)
+    expect(query).not.toHaveBeenCalled()
+    expect((await selectMapLayers(layers, polygon(), signal(), 500)).count).toBe(2)
+    expect(query).toHaveBeenCalledOnce()
+  })
+
   it('distinguishes cleared selection from an active empty area', () => {
     expect(sameSelection(emptySelection(), { geometry: polygon(), layers: [], count: 0 })).toBe(false)
     expect(sameSelection(emptySelection(), emptySelection())).toBe(true)

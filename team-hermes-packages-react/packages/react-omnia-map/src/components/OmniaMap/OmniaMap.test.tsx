@@ -6,7 +6,7 @@ import { act, fireEvent, render } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vite-plus/test'
 
 import { OmniaMap } from '@/components/OmniaMap/OmniaMap'
-import { selectionOverlayLayers, setSelectionDrawing } from '@/helpers/selection-interaction'
+import { registerSelectionHandles, selectionOverlayLayers, setSelectionDrawing } from '@/helpers/selection-interaction'
 
 type HitTestResult = Awaited<ReturnType<ArcgisMap['hitTest']>>
 
@@ -69,5 +69,25 @@ describe('OmniaMap selection integration', () => {
     click()
     await act(async () => finish({ results: [] }))
     expect(onLayerClick).toHaveBeenCalledWith(null, null)
+  })
+
+  it('discards an in-flight hit result when a selection handle is clicked', async () => {
+    const onLayerClick = vi.fn()
+    const { container } = render(<OmniaMap onLayerClick={onLayerClick} layers={[new GraphicsLayer()]} />)
+    const element = container.querySelector<ArcgisMap>('arcgis-map')
+    if (!element) throw new Error('Missing map')
+    let finish: (result: HitTestResult) => void = () => {}
+    element.hitTest = vi.fn(
+      () =>
+        new Promise<HitTestResult>((resolve) => {
+          finish = resolve
+        })
+    )
+    fireEvent(element, new CustomEvent('arcgisViewClick', { detail: { mapPoint: new Point() } }))
+    const unregister = registerSelectionHandles(element, () => true)
+    fireEvent(element, new CustomEvent('arcgisViewClick', { detail: { mapPoint: new Point() } }))
+    unregister()
+    await act(async () => finish({ results: [] }))
+    expect(onLayerClick).not.toHaveBeenCalled()
   })
 })

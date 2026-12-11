@@ -42,6 +42,18 @@ const PANEL_STYLE: CSSProperties = {
   boxShadow: '0 2px 8px #0003',
 }
 
+const LIVE_REGION_STYLE: CSSProperties = {
+  position: 'absolute',
+  width: 1,
+  height: 1,
+  padding: 0,
+  margin: -1,
+  overflow: 'hidden',
+  clip: 'rect(0, 0, 0, 0)',
+  whiteSpace: 'nowrap',
+  border: 0,
+}
+
 /** The status line for the selection tool: an error, what it is doing, or how much is selected. */
 function selectionStatus(selection: MapSelectionControls | undefined) {
   if (!selection) return ''
@@ -92,6 +104,12 @@ export function OmniaMapToolbar({
         ...style,
       }}
     >
+      <div role="status" style={LIVE_REGION_STYLE}>
+        {selection?.error ? '' : status}
+      </div>
+      <div role="alert" style={LIVE_REGION_STYLE}>
+        {selection?.error ? status : ''}
+      </div>
       <div
         ref={controlsRow}
         role="group"
@@ -214,7 +232,7 @@ export function OmniaMapToolbar({
             }}
           >
             <div style={{ flex: '1 1 auto', minWidth: 0, lineHeight: 1.35 }}>
-              <div role={selection?.error ? 'alert' : 'status'}>{status}</div>
+              <div>{status}</div>
               {showEditHint && (
                 <div style={{ marginTop: 2, fontSize: 12, color: '#6f6f6f' }}>
                   Drag inside the area to move it, or drag a point to reshape it. Double-click a point to remove it.

@@ -83,7 +83,8 @@ export function usePanels(root: RefObject<HTMLElement | null>) {
   useEffect(() => {
     if (!open) return
     const closeOutside = (event: PointerEvent) => {
-      if (!root.current?.contains(event.target as Node)) setOpen(null)
+      const toolbarRoot = root.current
+      if (!toolbarRoot || !event.composedPath().includes(toolbarRoot)) setOpen(null)
     }
     // Capture phase, so map interactions that stop propagation still close the panel.
     document.addEventListener('pointerdown', closeOutside, true)
