@@ -197,9 +197,8 @@ export class MapSelectionController {
       const dragging = this.drag !== null && !this.drag.cancelled
       if (geometry && this.state.mode !== 'draw' && !dragging) void this.calculate(geometry, unapplied)
     }
-    this.layerHandles.push(watch(() => this.view.scale, refresh))
     for (const layer of new Set(layers)) {
-      this.layerHandles.push(watch(() => isLayerEffectivelyVisible(layer), refresh))
+      this.layerHandles.push(watch(() => isLayerEffectivelyVisible(layer, this.view.scale), refresh))
       if (layer instanceof FeatureLayer) {
         this.layerHandles.push(
           layer.on('edits', refresh),
@@ -312,14 +311,27 @@ export class MapSelectionController {
         this.highlights = nextHighlights
       }
       if (preserveUnapplied) {
-        if (changed) this.publish({ selection })
+        if (changed || this.state.error !== CROSSING_OUTLINE) {
+          this.publish({ selection, status: 'error', error: CROSSING_OUTLINE, unapplied: true })
+        }
       } else {
         this.publish({ selection, status: 'ready', error: null, unapplied: false })
       }
       if (changed) this.onChange(selection)
     } catch (error) {
       nextHighlights.forEach((handle) => handle.remove())
-      if (!request.signal.aborted && !this.destroyed && !preserveUnapplied) this.report(error)
+      if (request.signal.aborted || this.destroyed || isAbortError(error)) return
+      if (preserveUnapplied) {
+        console.error('Cannot update map selection.', error)
+        const message = error instanceof Error ? error.message : String(error)
+        this.publish({
+          status: 'error',
+          error: `${CROSSING_OUTLINE} The previous selection could not be refreshed: ${message}`,
+          unapplied: true,
+        })
+      } else {
+        this.report(error)
+      }
     }
   }
 
