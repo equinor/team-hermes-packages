@@ -190,10 +190,14 @@ export class MapSelectionController {
     this.layerHandles = []
     this.layers = [...layers]
     const refresh = () => {
-      const geometry = this.requestedGeometry ?? this.state.selection.geometry
+      const unapplied = this.state.unapplied
+      const geometry = unapplied
+        ? this.state.selection.geometry
+        : (this.requestedGeometry ?? this.state.selection.geometry)
       const dragging = this.drag !== null && !this.drag.cancelled
-      if (geometry && this.state.mode !== 'draw' && !this.state.unapplied && !dragging) void this.calculate(geometry)
+      if (geometry && this.state.mode !== 'draw' && !dragging) void this.calculate(geometry, unapplied)
     }
+    this.layerHandles.push(watch(() => this.view.scale, refresh))
     for (const layer of new Set(layers)) {
       this.layerHandles.push(watch(() => isLayerEffectivelyVisible(layer), refresh))
       if (layer instanceof FeatureLayer) {
@@ -277,39 +281,45 @@ export class MapSelectionController {
     for (const layer of this.overlays) if (layers.includes(layer)) layers.reorder(layer, layers.length - 1)
   }
 
-  private async calculate(input: Polygon) {
+  private async calculate(input: Polygon, preserveUnapplied = false) {
     this.request?.abort()
     const request = new AbortController()
     this.request = request
     this.requestedGeometry = input
     const nextHighlights: ResourceHandle[] = []
-    this.publish({ status: 'selecting', error: null, unapplied: false })
+    if (!preserveUnapplied) this.publish({ status: 'selecting', error: null, unapplied: false })
     try {
       const projected = await selectionGeometryIn(input, this.view.spatialReference)
       request.signal.throwIfAborted()
       if (projected.type !== 'polygon') throw new Error('Selection requires a polygon.')
       const geometry = selectionPolygon(projected)
       this.requestedGeometry = geometry
-      this.showArea(geometry)
-      const selection = await selectMapLayers(this.layers, geometry, request.signal)
+      if (!preserveUnapplied) this.showArea(geometry)
+      const selection = await selectMapLayers(this.layers, geometry, request.signal, this.view.scale)
       const changed = !sameSelection(selection, this.state.selection)
       if (changed) {
-        for (const item of selection.layers) {
+        const targets = selection.layers.flatMap((item) => {
           const targets = item.type === 'feature' ? [...item.objectIds] : [...item.graphics]
-          if (targets.length === 0) continue
-          const layerView = await this.parent.whenLayerView(item.layer)
-          request.signal.throwIfAborted()
-          nextHighlights.push(layerView.highlight(targets))
-        }
+          return targets.length === 0 ? [] : [{ layer: item.layer, targets }]
+        })
+        const layerViews = await Promise.all(targets.map(({ layer }) => this.parent.whenLayerView(layer)))
+        request.signal.throwIfAborted()
+        targets.forEach(({ targets: selected }, index) => {
+          nextHighlights.push(layerViews[index].highlight(selected))
+        })
         request.signal.throwIfAborted()
         this.highlights.forEach((handle) => handle.remove())
         this.highlights = nextHighlights
       }
-      this.publish({ selection, status: 'ready', error: null })
+      if (preserveUnapplied) {
+        if (changed) this.publish({ selection })
+      } else {
+        this.publish({ selection, status: 'ready', error: null, unapplied: false })
+      }
       if (changed) this.onChange(selection)
     } catch (error) {
       nextHighlights.forEach((handle) => handle.remove())
-      if (!request.signal.aborted && !this.destroyed) this.report(error)
+      if (!request.signal.aborted && !this.destroyed && !preserveUnapplied) this.report(error)
     }
   }
 

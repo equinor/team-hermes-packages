@@ -76,13 +76,13 @@ export function OmniaMap({
   }
 
   async function handleViewClick(event: TargetedEvent<ArcgisMap, ClickEvent>) {
+    const click = ++latestClick.current
     const tracked = trackMapClick(event.target, event.detail)
     if (!tracked) return
     arcgisMapProps.onarcgisViewClick?.(event)
     onMapClick?.(event.detail.mapPoint, event.detail)
 
     if (!onLayerClick) return
-    const click = ++latestClick.current
     if (layers.length === 0) {
       onLayerClick(null, null)
       return

@@ -15,10 +15,17 @@ import type { ObjectId } from '@arcgis/core/views/types'
 
 export type SelectableMapLayer = GraphicsLayer | FeatureLayer
 
-export function isLayerEffectivelyVisible(layer: Layer): boolean {
+export function isLayerEffectivelyVisible(layer: Layer, scale?: number): boolean {
   let current: Layer | null = layer
   while (current) {
     if (!current.visible) return false
+    const scaleRange = current as Layer & { minScale?: number; maxScale?: number }
+    if (
+      scale !== undefined &&
+      ((scaleRange.minScale && scale > scaleRange.minScale) || (scaleRange.maxScale && scale < scaleRange.maxScale))
+    ) {
+      return false
+    }
     current = current.parent instanceof GroupLayer ? current.parent : null
   }
   return true
@@ -69,7 +76,8 @@ export async function selectionGeometryIn(geometry: GeometryUnion, target: Spati
 export async function selectMapLayers(
   layers: readonly SelectableMapLayer[],
   geometry: Polygon,
-  signal: AbortSignal
+  signal: AbortSignal,
+  scale?: number
 ): Promise<MapSelection> {
   const selections = await Promise.all(
     [...new Set(layers)].map(async (layer): Promise<MapLayerSelection> => {
@@ -82,11 +90,11 @@ export async function selectMapLayers(
         const query = layer.createQuery()
         query.geometry = geometry
         query.spatialRelationship = 'intersects'
-        const objectIds = isLayerEffectivelyVisible(layer) ? await layer.queryObjectIds(query, { signal }) : []
+        const objectIds = isLayerEffectivelyVisible(layer, scale) ? await layer.queryObjectIds(query, { signal }) : []
         return { type: 'feature', layer, objectIds }
       }
       const graphics: Graphic[] = []
-      if (isLayerEffectivelyVisible(layer)) {
+      if (isLayerEffectivelyVisible(layer, scale)) {
         const polygons = new Map<string, GeometryUnion>()
         for (const graphic of layer.graphics) {
           signal.throwIfAborted()
