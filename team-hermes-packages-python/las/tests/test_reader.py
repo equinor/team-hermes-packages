@@ -866,7 +866,7 @@ INVALID CURVE HEADER
 ~A
 100
 """
-    with pytest.raises(LasParseError, match="Invalid LAS 2 header delimiters.*INVALID CURVE HEADER"):
+    with pytest.raises(LasParseError, match="Could not parse LAS 2.*INVALID CURVE HEADER"):
         read_las(content, "invalid-curve.las")
 
 
