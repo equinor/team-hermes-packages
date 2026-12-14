@@ -154,23 +154,54 @@ def _iter_las2_rows(
     lines: list[str], columns: int, separator: str, *, wrapped: bool
 ) -> Iterator[list[tuple[str, bool]]]:
     row_number = 0
-    for line in lines:
+    for line_index, line in enumerate(lines):
         stripped = line.strip()
-        if stripped.startswith("#") or (not stripped and (separator == " " or separator not in line)):
-            continue
+        if not stripped:
+            raise LasParseError("Blank lines are not allowed in the LAS 2 data section.")
+        if stripped.startswith("#"):
+            raise LasParseError("Comment lines are not allowed in the LAS 2 data section.")
+        if wrapped and len(line) + (2 if line_index < len(lines) - 1 else 0) > 80:
+            raise LasParseError("Wrapped LAS 2 data lines must not exceed 80 characters.")
         row_number += 1
         values = _parse_las_data_row(_normalize_space_delimiters(line) if separator == " " else line, separator)
         if not wrapped and len(values) != columns:
             raise LasParseError(f"LAS 2 WRAP=NO data row {row_number} has {len(values)} values; expected {columns}.")
+        _validate_las2_numeric_values(values, separator, row_number)
         _validate_numeric_integer_precision([values], set(), row_number - 1)
         yield values
 
 
 def _unwrap_las2(rows: Iterable[list[tuple[str, bool]]], columns: int) -> list[list[tuple[str, bool]]]:
-    tokens = [token for row in rows for token in row]
-    if len(tokens) % columns:
-        raise LasParseError("Wrapped LAS 2 data does not match the number of curve definitions.")
-    return [tokens[i : i + columns] for i in range(0, len(tokens), columns)]
+    iterator = iter(rows)
+    unwrapped: list[list[tuple[str, bool]]] = []
+    while True:
+        try:
+            index_row = next(iterator)
+        except StopIteration:
+            return unwrapped
+        if len(index_row) != 1:
+            raise LasParseError("Wrapped LAS 2 index values must each be on their own line.")
+        row = index_row.copy()
+        while len(row) < columns:
+            try:
+                values = next(iterator)
+            except StopIteration:
+                raise LasParseError("Wrapped LAS 2 data does not match the number of curve definitions.") from None
+            if len(row) + len(values) > columns:
+                raise LasParseError("Wrapped LAS 2 data does not match the number of curve definitions.")
+            row.extend(values)
+        unwrapped.append(row)
+
+
+def _validate_las2_numeric_values(values: list[tuple[str, bool]], separator: str, row_number: int) -> None:
+    for column, (value, _quoted) in enumerate(values, start=1):
+        if not value and separator != " ":
+            continue
+        if not re.fullmatch(r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)", value):
+            raise LasParseError(
+                f"LAS 2 data value must be a decimal or integer; found {value!r} "
+                f"in column {column}, row {row_number}."
+            )
 
 
 def _rewrite_las2_data(
@@ -227,15 +258,101 @@ def _las2_metadata(
     return curves, metadata
 
 
+def _validate_las2_section_structure(file_meta: list[tuple[str, int, int]]) -> None:
+    section_types = [_section_title(title)[0][0].upper() for title, _, _ in file_meta]
+    if not section_types or section_types[0] != "V":
+        raise LasParseError("The first LAS 2 section must be ~V.")
+    if section_types[-1] != "A":
+        raise LasParseError("~A must be the last section in a LAS 2 file.")
+    for section_type in "VWCPOA":
+        if section_types.count(section_type) > 1:
+            detail = " (LAS 2 file must contain one data section)" if section_type == "A" else ""
+            raise LasParseError(f"Duplicate ~{section_type} section{detail}.")
+    for section_type in "VWCA":
+        if section_type not in section_types:
+            raise LasParseError(f"LAS 2 file is missing required ~{section_type} section.")
+
+
+def _validate_las2_index_rows(
+    rows: Iterable[list[tuple[str, bool]]], well: LasHeaderSection, index_curve: LasHeaderItem
+) -> None:
+    headers = {name: find_header_item(well, name) for name in ("STRT", "STOP", "STEP", "NULL")}
+    missing = [name for name, item in headers.items() if item is None]
+    if missing:
+        raise LasParseError(f"LAS 2 well section is missing required values: {', '.join(missing)}.")
+
+    def decimal_value(name: str) -> Decimal:
+        item = headers[name]
+        assert item is not None
+        value = item["value"]
+        if not re.fullmatch(r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)", value):
+            raise LasParseError(f"LAS 2 {name} value must be a decimal or integer; found {value!r}.")
+        return Decimal(value)
+
+    start = decimal_value("STRT")
+    stop = decimal_value("STOP")
+    step = decimal_value("STEP")
+    decimal_value("NULL")
+    index_name = index_curve["mnemonic"].upper()
+    if index_name in {"DEPT", "DEPTH"}:
+        index_unit = index_curve["unit"].upper()
+        if index_unit not in {"M", "F", "FT"}:
+            raise LasParseError("LAS 2 depth index units must be M, F, or FT.")
+        if any(
+            headers[name] is None or headers[name]["unit"].upper() != index_unit for name in ("STRT", "STOP", "STEP")
+        ):
+            raise LasParseError("LAS 2 STRT, STOP, STEP, and depth index units must match.")
+    if step != 0 and any((value / step) % 1 for value in (start, stop)):
+        raise LasParseError("LAS 2 STRT and STOP divided by STEP must be whole numbers.")
+
+    previous: Decimal | None = None
+    first: Decimal | None = None
+    last: Decimal | None = None
+    first_difference: Decimal | None = None
+    consistent_step = True
+    for row_number, row in enumerate(rows, start=1):
+        token = row[0][0]
+        if not re.fullmatch(r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)", token):
+            raise LasParseError(f"LAS 2 index value must be a decimal or integer; found {token!r} in row {row_number}.")
+        value = Decimal(token)
+        first = value if first is None else first
+        if previous is not None:
+            difference = value - previous
+            if first_difference is None:
+                first_difference = difference
+            elif difference != first_difference:
+                consistent_step = False
+            if step != 0 and difference != step:
+                raise LasParseError(f"LAS 2 index difference in row {row_number} does not match STEP.")
+        previous = last = value
+    if first is None or last is None:
+        return
+    if first != start:
+        raise LasParseError("LAS 2 STRT must equal the first index value.")
+    if last != stop:
+        raise LasParseError("LAS 2 STOP must equal the last index value.")
+    if consistent_step and first_difference is not None and first_difference != step:
+        raise LasParseError("LAS 2 STEP must equal the consistent index difference.")
+
+
 def _read_las2(
     content: str, file_lines: list[str], file_meta: list[tuple[str, int, int]], file_path: str, well_name: str | None
 ) -> tuple[list[pl.DataFrame], list[LasSectionMeta]]:
     try:
+        _validate_las2_section_structure(file_meta)
         data_sections = [sm for sm in file_meta if _section_title(sm[0])[0][0].upper() == "A"]
         if len(data_sections) != 1:
             raise LasParseError("LAS 2 file must contain one data section.")
         curves, metadata = _las2_metadata(file_lines, file_meta, LAS3Reader(file_path, well_name))
         version = metadata["headers"]["version"]
+        wrap = find_header_item(version, "WRAP")
+        if wrap is None:
+            raise LasParseError("LAS 2 version section is missing required WRAP.")
+        if wrap["value"].upper() not in {"YES", "NO"}:
+            raise LasParseError(f"Unsupported LAS 2 WRAP value: {wrap['value']!r}")
+        first_curve = next(iter(curves.values()), None)
+        if first_curve is None or first_curve["mnemonic"].upper() not in {"DEPT", "DEPTH", "TIME", "INDEX"}:
+            raise LasParseError("The first curve must be DEPT, DEPTH, TIME, or INDEX in a LAS 2 file.")
         dlm = find_header_item(version, ITEM_DLM)
         declared_delimiter = dlm["value"] if dlm is not None else DELIMITER_SPACE
         delimiter = declared_delimiter.upper() or DELIMITER_SPACE
@@ -243,20 +360,23 @@ def _read_las2(
             separator = DELIMITER_MAP[delimiter]
         except KeyError:
             raise LasParseError(f"Unsupported LAS delimiter: {delimiter!r}") from None
-        wrap = find_header_item(version, "WRAP")
-        wrapped = wrap is not None and wrap["value"].upper() == "YES"
+        wrapped = wrap["value"].upper() == "YES"
         _, start, end = data_sections[0]
         rows = _iter_las2_rows(file_lines[start + 1 : end + 1], len(curves), separator, wrapped=wrapped)
+        if wrapped:
+            unwrapped = _unwrap_las2(rows, len(curves))
+            _validate_las2_index_rows(unwrapped, metadata["headers"]["well"], first_curve)
+        elif declared_delimiter != DELIMITER_SPACE:
+            unwrapped = list(rows)
+            _validate_las2_index_rows(unwrapped, metadata["headers"]["well"], first_curve)
+        else:
+            _validate_las2_index_rows(rows, metadata["headers"]["well"], first_curve)
         if wrapped or declared_delimiter != DELIMITER_SPACE:
-            unwrapped = _unwrap_las2(rows, len(curves)) if wrapped else list(rows)
             null_item = find_header_item(metadata["headers"]["well"], "NULL")
             null_value = null_item["value"] if null_item is not None else "-9999"
             unwrapped = _replace_missing_delimited_values(unwrapped, separator, null_value)
             data = _serialize_las_data_rows(unwrapped, " ")
             content = _rewrite_las2_data(file_lines, file_meta, data_sections[0], data)
-        else:
-            for _ in rows:
-                pass
         # Preserve lasio's comma policy so it doesn't treat commas inside quoted fields as decimal points.
         read_policy = "comma-delimiter" if delimiter == DELIMITER_COMMA else "default"
         las = lasio.read(StringIO(content), null_policy="none", read_policy=read_policy)

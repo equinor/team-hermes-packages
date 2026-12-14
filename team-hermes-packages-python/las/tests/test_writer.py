@@ -26,8 +26,17 @@ class TestWriteLasToStream:
         las.other = "Free-form metadata"
 
         with write_las_to_stream(las, null_value=-123.25, version="2.0") as stream:
-            parsed = lasio.read(StringIO(stream.read()), null_policy="none")
+            content = stream.read()
+            parsed = lasio.read(StringIO(content), null_policy="none")
 
+        sections = [
+            line.lstrip().split(maxsplit=1)[0].upper()
+            for line in content.splitlines()
+            if line.lstrip().startswith("~")
+        ]
+        assert [section[1:2] for section in sections] == ["V", "W", "C", "P", "O", "A"]
+        assert {"V", "W", "C", "A"} <= {section[1:2] for section in sections}
+        assert sections[-1].startswith("~ASCII")
         assert parsed.version["VERS"].value == 2.0
         assert parsed.well["NULL"].value == -123.25
         assert parsed.keys() == ["DEPTH", "PHIT"]

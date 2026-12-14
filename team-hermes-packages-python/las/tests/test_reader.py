@@ -435,6 +435,9 @@ VERS. 2.0 : version
 WRAP. {wrap} : wrap
 ~W
 WELL. TEST : well
+STRT.M 100 : start
+STOP.M 101 : stop
+STEP.M 1 : step
 NULL. -9999 : null
 ~C
 DEPT.M : depth
@@ -463,7 +466,7 @@ Free-form metadata
 @pytest.mark.parametrize("wrap", ["NO", "YES"])
 def test_read_las2_honors_declared_delimiter(delimiter: str, separator: str, wrap: str) -> None:
     rows = (
-        f"100.0{separator}5.0{separator}101.0\n{separator}102.0{separator}10.0"
+        f"100.0\n5.0\n101.0\n-999.25\n102.0\n10.0"
         if wrap == "YES"
         else f"100.0{separator}5.0\n101.0{separator}\n102.0{separator}10.0"
     )
@@ -473,6 +476,9 @@ WRAP. {wrap} : wrap
 DLM. {delimiter} : delimiter
 ~W
 WELL. TEST : well
+STRT.M 100 : start
+STOP.M 102 : stop
+STEP.M 1 : step
 NULL. -999.25 : null
 ~C
 DEPT.M : depth
@@ -504,6 +510,9 @@ WRAP. NO : wrap
 DLM. {delimiter} : delimiter
 ~Well
 WELL. TEST : well
+STRT.M 100 : start
+STOP.M 101 : stop
+STEP.M 1 : step
 ~Curve
 DEPT.M : depth
 A. : first
@@ -527,12 +536,19 @@ B. : second
     ],
 )
 def test_read_las2_rejects_integer_values_at_float64_precision_limit(wrap: str, delimiter: str, row: str) -> None:
+    if wrap == "YES":
+        separator = {"SPACE": " ", "COMMA": ",", "TAB": "\t"}[delimiter]
+        row = "\n".join(row.split(separator)) if separator != " " else "\n".join(row.split())
     content = f"""~V
 VERS. 2.0 : version
 WRAP. {wrap} : wrap
 DLM. {delimiter} : delimiter
 ~W
 WELL. TEST : well
+STRT.M 100 : start
+STOP.M 100 : stop
+STEP.M 0 : step
+NULL. -9999 : null
 ~C
 DEPT.M : depth
 GR.API : gamma
@@ -573,6 +589,10 @@ VERS. 2.0 : version
 WRAP. {wrap} : wrap
 ~Wellbore
 WELL. TEST : well
+STRT.M 100 : start
+STOP.M 101 : stop
+STEP.M 1 : step
+NULL. -9999 : null
 ~{curve_title}
 DEPT.M : depth
 GR.API : gamma
@@ -610,6 +630,141 @@ DEPT.M : depth
 """
     with pytest.raises(LasParseError, match="LAS 2 file must contain one data section"):
         read_las(content, "example.las")
+
+
+@pytest.mark.parametrize(
+    ("section_headers", "match"),
+    [
+        (
+            "~WELL\nWELL. TEST : well\n~V\nVERS. 2.0 : version\nWRAP. NO : wrap\n"
+            "~C\nDEPT.M : depth\n~A\n100\n",
+            "first LAS 2 section must be ~V",
+        ),
+        (
+            "~V\nVERS. 2.0 : version\nWRAP. NO : wrap\n"
+            "~W\nWELL. TEST : well\n~W\nWELL. TEST : duplicate\n"
+            "~C\nDEPT.M : depth\n~A\n100\n",
+            "Duplicate ~W section",
+        ),
+        (
+            "~V\nVERS. 2.0 : version\nWRAP. NO : wrap\n"
+            "~W\nWELL. TEST : well\n~C\nDEPT.M : depth\n"
+            "~A\n100\n~O\nlate section\n",
+            "~A must be the last section",
+        ),
+    ],
+)
+def test_read_las2_rejects_invalid_section_structure(section_headers: str, match: str) -> None:
+    with pytest.raises(LasParseError, match=match):
+        read_las(section_headers.encode(), "invalid-sections.las")
+
+
+def test_read_las2_requires_wrap_header() -> None:
+    content = b"""~V
+VERS. 2.0 : version
+~W
+WELL. TEST : well
+STRT.M 100 : start
+STOP.M 100 : stop
+STEP.M 0 : step
+~C
+DEPT.M : depth
+~A
+100
+"""
+
+    with pytest.raises(LasParseError, match="missing required WRAP"):
+        read_las(content, "missing-wrap.las")
+
+
+def test_read_las2_requires_valid_index_curve_mnemonic() -> None:
+    content = b"""~V
+VERS. 2.0 : version
+WRAP. NO : wrap
+~W
+WELL. TEST : well
+STRT.M 100 : start
+STOP.M 100 : stop
+STEP.M 0 : step
+~C
+GR.API : gamma
+DEPT.M : depth
+~A
+100 5
+"""
+
+    with pytest.raises(LasParseError, match="first curve must be DEPT, DEPTH, TIME, or INDEX"):
+        read_las(content, "invalid-index.las")
+
+
+def test_read_las2_rejects_embedded_blank_data_lines() -> None:
+    content = b"""~V
+VERS. 2.0 : version
+WRAP. NO : wrap
+~W
+WELL. TEST : well
+STRT.M 100 : start
+STOP.M 100 : stop
+STEP.M 0 : step
+NULL. -9999 : null
+~C
+DEPT.M : depth
+~A
+100
+
+"""
+
+    with pytest.raises(LasParseError, match="Blank lines are not allowed in the LAS 2 data section"):
+        read_las(content, "blank-data-line.las")
+
+
+@pytest.mark.parametrize("value", ["sand", "1e3", "NaN"])
+def test_read_las2_rejects_non_decimal_numeric_data(value: str) -> None:
+    content = f"""~V
+VERS. 2.0 : version
+WRAP. NO : wrap
+~W
+WELL. TEST : well
+STRT.M 100 : start
+STOP.M 100 : stop
+STEP.M 0 : step
+NULL. -9999 : null
+~C
+DEPT.M : depth
+~A
+{value}
+"""
+
+    with pytest.raises(LasParseError, match="LAS 2 data value must be a decimal or integer"):
+        read_las(content.encode(), "invalid-number.las")
+
+
+def test_read_las2_requires_wrapped_index_values_on_their_own_line() -> None:
+    content = b"""~V
+VERS. 2.0 : version
+WRAP. YES : wrap
+~W
+WELL. TEST : well
+~C
+DEPT.M : depth
+GR.API : gamma
+~A
+100 5 101 10
+"""
+
+    with pytest.raises(LasParseError, match="Wrapped LAS 2 index values must each be on their own line"):
+        read_las(content, "invalid-wrapped-index.las")
+
+
+def test_read_las2_enforces_wrapped_data_line_limit() -> None:
+    content = (
+        "~V\nVERS. 2.0 : version\nWRAP. YES : wrap\n~W\nWELL. TEST : well\n~C\nDEPT.M : depth\n~A\n"
+        + "1" * 79
+        + "\n2"
+    )
+
+    with pytest.raises(LasParseError, match="Wrapped LAS 2 data lines must not exceed 80 characters"):
+        read_las(content.encode(), "long-wrapped-line.las")
 
 
 def test_read_las2_rejects_incomplete_wrapped_data() -> None:
