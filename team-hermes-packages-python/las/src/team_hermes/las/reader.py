@@ -364,6 +364,17 @@ def _parse_las_data_row(line: str, separator: str) -> list[tuple[str, bool]]:
     return fields
 
 
+def _replace_missing_delimited_values(
+    rows: list[list[tuple[str, bool]]], separator: str, null_value: str
+) -> list[list[tuple[str, bool]]]:
+    if separator == " ":
+        return rows
+    return [
+        [(null_value, False) if value == "" and not quoted else (value, quoted) for value, quoted in row]
+        for row in rows
+    ]
+
+
 def _iter_las_data_row_batches(
     lines: list[str], separator: str, expected_columns: int
 ) -> Iterable[list[list[tuple[str, bool]]]]:
@@ -468,6 +479,7 @@ class LAS3Reader:
                 if value_format(curve.get("format", ""))[:1].upper() in ("F", "E", "I")
             }
             for rows in _iter_las_data_row_batches(lines, sep, expected_columns):
+                rows = _replace_missing_delimited_values(rows, sep, null_value)
                 string_columns.update(_numeric_precision_collision_columns(rows, null_value) - numeric_columns)
                 normalized = _serialize_las_data_rows(rows, sep)
                 batch = pl.read_csv(
@@ -485,6 +497,7 @@ class LAS3Reader:
             data_frames = []
             schema_overrides = {f"column_{index + 1}": pl.String for index in string_columns}
             for rows in _iter_las_data_row_batches(lines, sep, expected_columns):
+                rows = _replace_missing_delimited_values(rows, sep, null_value)
                 _validate_numeric_integer_precision(rows, string_columns)
                 normalized = _serialize_las_data_rows(rows, sep)
                 data = pl.read_csv(

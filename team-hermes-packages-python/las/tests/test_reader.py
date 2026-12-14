@@ -118,7 +118,19 @@ def test_tab_delimited_empty_fields_before_quoted_text(empty_fields: int) -> Non
         "tab.las",
     )
 
-    assert data[0].row(0) == (100.0, *([None] * empty_fields), "sand stone")
+    assert data[0].row(0) == (100.0, *([-9999.0] * empty_fields), "sand stone")
+
+
+@pytest.mark.parametrize(("delimiter", "separator"), [("COMMA", ","), ("TAB", "\t")])
+@pytest.mark.parametrize("null_value", ["-9999", "-999.25"])
+def test_missing_delimited_values_use_null_sentinel_without_changing_quoted_text(
+    delimiter: str, separator: str, null_value: str
+) -> None:
+    row = separator.join(["100", "", f'"{null_value}"', ""])
+    curves = "DEPTH.M : depth {F}\nMISSING.M : missing {F}\nTEXT. : text {S}\nEMPTY_TEXT. : empty text {S}"
+    data, _ = read_las(_las3_file(curves, row, delimiter, null_value), "missing-values.las")
+
+    assert data[0].row(0) == (100, float(null_value), null_value, None)
 
 
 @pytest.mark.parametrize(
@@ -235,8 +247,8 @@ def test_unquoted_string_can_contain_a_single_double_quote() -> None:
     ("delimiter", "row", "expected"),
     [
         ("SPACE", '100   "fine   sand"', (100, "fine   sand")),
-        ("COMMA", "100,", (100, None)),
-        ("TAB", "100\t", (100, None)),
+        ("COMMA", "100,", (100, -9999)),
+        ("TAB", "100\t", (100, -9999)),
     ],
 )
 def test_read_las_preserves_quoted_spaces_and_valid_missing_values(
@@ -248,6 +260,7 @@ WRAP. NO : wrap
 DLM. {delimiter} : delimiter
 ~Well
 WELL. TEST : well
+NULL. -9999 : null
 ~Core_Definition
 DEPT.M : depth
 ROCK. : description

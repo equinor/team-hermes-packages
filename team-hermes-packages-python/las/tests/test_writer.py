@@ -62,6 +62,44 @@ class TestWriteLasToStream:
         assert data[0]["PHIT"].to_list() == [0.1, NULL_VALUE, 0.3, 0.4]
         assert metadata[0]["curves"]["PHIT"]["unit"] == "v/v"
 
+    def test_las3_log_output_has_required_structure_and_well_headers(self) -> None:
+        las = _minimal_las([100.0, 100.5, 101.0])
+
+        content = write_las_to_stream(las, null_value=NULL_VALUE).getvalue()
+        section_lines = [line for line in content.splitlines() if line.lstrip().startswith("~")]
+        section_names = [line.lstrip().split(maxsplit=1)[0] for line in section_lines]
+        assert section_names[:2] == ["~Version", "~Well"]
+        assert section_names[-1] == "~ASCII"
+        assert section_names[2:] == ["~Parameter", "~Curve", "~ASCII"]
+
+        version_start = content.index("~Version")
+        well_start = content.index("~Well")
+        parameter_start = content.index("~Parameter")
+        version_headers = {
+            item["name"]: item["value"]
+            for line in content[version_start:well_start].splitlines()[1:]
+            if line.strip() and not line.lstrip().startswith("#")
+            for item in [lasio.reader.read_header_line(line)]
+        }
+        well_headers = {
+            item["name"]: item["value"]
+            for line in content[well_start:parameter_start].splitlines()[1:]
+            if line.strip() and not line.lstrip().startswith("#")
+            for item in [lasio.reader.read_header_line(line)]
+        }
+
+        assert version_headers["VERS"] == "3.0"
+        assert version_headers["WRAP"].upper() == "NO"
+        assert version_headers["DLM"].upper() in {"SPACE", "COMMA", "TAB"}
+        assert {"STRT", "STOP", "STEP", "NULL", "COMP", "WELL", "FLD", "LOC", "SRVC", "CTRY", "DATE"} <= set(
+            well_headers
+        )
+        assert {"LATI", "LONG", "GDAT"} <= set(well_headers) or {"X", "Y", "HZCS", "GDAT"} <= set(well_headers)
+        assert Decimal(well_headers["STRT"]) == Decimal("100.0")
+        assert Decimal(well_headers["STOP"]) == Decimal("101.0")
+        assert Decimal(well_headers["STEP"]) == Decimal("0.5")
+        assert Decimal(well_headers["NULL"]) == Decimal(str(NULL_VALUE))
+
     def test_core_export_quotes_well_values_and_writes_decimal_nulls(self) -> None:
         las = _minimal_las([100.0, 101.0])
         las.well["COMP"].value = "Equinor Energy"
