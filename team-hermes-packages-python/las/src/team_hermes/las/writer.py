@@ -348,13 +348,10 @@ def _format_data_value(value: object, format_spec: str, null_value: Decimal) -> 
     string_format = re.fullmatch(r"S(\d*)", format_spec, re.IGNORECASE)
     if not numeric_format and not (string_format or re.fullmatch(r"[DMYhms/:\s.\-]+", format_spec)):
         raise ValueError(f"Unsupported LAS format: {format_spec!r}")
-    quoted = isinstance(value, str) and re.fullmatch(r'"(?:[^"]|"")*"', value) is not None
-    if quoted:
-        value = next(csv.reader([str(value)], strict=True))[0]
     number = None
-    if value is not None and not quoted:
+    if value is not None:
         number = _parse_decimal(str(value))
-    textual_string = isinstance(value, str) and not numeric_format and not quoted
+    textual_string = isinstance(value, str) and not numeric_format
     missing = (
         value is None
         or value == ""

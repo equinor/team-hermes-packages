@@ -53,7 +53,7 @@ def decode_las_bytes(raw: bytes) -> str:
     """Decode raw LAS file bytes trying each supported encoding in order."""
     for encoding in ENCODINGS:
         try:
-            return raw.decode(encoding)
+            return raw.decode("utf-8-sig" if encoding == "utf-8" else encoding)
         except UnicodeDecodeError:
             continue
     raise LasParseError("Could not decode LAS file with any supported encoding.")
@@ -421,8 +421,8 @@ def _validate_numeric_integer_precision(
     rows: list[list[tuple[str, bool]]], string_columns: set[int], row_offset: int = 0
 ) -> None:
     for row_index, row in enumerate(rows, start=row_offset + 1):
-        for column, (token, quoted) in enumerate(row):
-            if quoted or column in string_columns:
+        for column, (token, _quoted) in enumerate(row):
+            if column in string_columns:
                 continue
             try:
                 number = Decimal(token)
