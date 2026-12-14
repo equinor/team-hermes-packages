@@ -1,6 +1,6 @@
 import csv
 import re
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from decimal import Decimal, InvalidOperation
 from io import StringIO
 from logging import getLogger
@@ -12,6 +12,7 @@ from lasio import reader
 from lasio.exceptions import LASDataError, LASHeaderError
 
 from .constants import (
+    DELIMITER_COMMA,
     DELIMITER_MAP,
     DELIMITER_SPACE,
     ENCODINGS,
@@ -149,44 +150,48 @@ def _has_las2_version_alias(
     return False
 
 
-def _las2_data_tokens(line: str) -> list[str]:
-    return next(csv.reader([_normalize_space_delimiters(line)], delimiter=" ", strict=True))
-
-
-def _validate_las2_unwrapped_rows(file_lines: list[str], section: tuple[str, int, int], columns: int) -> None:
-    if not columns:
-        raise LasParseError("LAS 2 file has no curve definitions.")
+def _iter_las2_rows(
+    lines: list[str], columns: int, separator: str, *, wrapped: bool
+) -> Iterator[list[tuple[str, bool]]]:
     row_number = 0
-    for line in file_lines[section[1] + 1 : section[2] + 1]:
-        if not line.strip() or line.lstrip().startswith("#"):
+    for line in lines:
+        stripped = line.strip()
+        if stripped.startswith("#") or (not stripped and (separator == " " or separator not in line)):
             continue
         row_number += 1
-        values = _las2_data_tokens(line)
-        if len(values) != columns:
+        values = _parse_las_data_row(_normalize_space_delimiters(line) if separator == " " else line, separator)
+        if not wrapped and len(values) != columns:
             raise LasParseError(f"LAS 2 WRAP=NO data row {row_number} has {len(values)} values; expected {columns}.")
-        _validate_numeric_integer_precision(
-            [_parse_las_data_row(_normalize_space_delimiters(line), " ")], set(), row_number - 1
-        )
+        _validate_numeric_integer_precision([values], set(), row_number - 1)
+        yield values
 
 
-def _unwrap_las2(file_lines: list[str], section: tuple[str, int, int], columns: int) -> str:
-    if not columns:
-        raise LasParseError("LAS 2 file has no curve definitions.")
-    tokens: list[str] = []
-    row_number = 0
-    for line in file_lines[section[1] + 1 : section[2] + 1]:
-        if line.strip() and not line.lstrip().startswith("#"):
-            row_number += 1
-            _validate_numeric_integer_precision(
-                [_parse_las_data_row(_normalize_space_delimiters(line), " ")], set(), row_number - 1
-            )
-            tokens.extend(_las2_data_tokens(line))
+def _unwrap_las2(rows: Iterable[list[tuple[str, bool]]], columns: int) -> list[list[tuple[str, bool]]]:
+    tokens = [token for row in rows for token in row]
     if len(tokens) % columns:
         raise LasParseError("Wrapped LAS 2 data does not match the number of curve definitions.")
-    output = StringIO()
-    writer = csv.writer(output, delimiter=" ", lineterminator="\n")
-    writer.writerows(tokens[i : i + columns] for i in range(0, len(tokens), columns))
-    return "\n".join(file_lines[: section[1] + 1]) + "\n" + output.getvalue() + "\n".join(file_lines[section[2] + 1 :])
+    return [tokens[i : i + columns] for i in range(0, len(tokens), columns)]
+
+
+def _rewrite_las2_data(
+    file_lines: list[str], file_meta: list[tuple[str, int, int]], data_section: tuple[str, int, int], data: str
+) -> str:
+    # lasio inspects row widths using whitespace, even when DLM specifies another delimiter.
+    lines = file_lines.copy()
+    for title, start, end in file_meta:
+        if not _section_title(title)[0].upper().startswith("V"):
+            continue
+        for index, line in enumerate(lines[start + 1 : end + 1], start=start + 1):
+            stripped = line.strip()
+            if not stripped or stripped.startswith("#"):
+                continue
+            mnemonic = reader.read_header_line(line)["name"].upper()
+            if mnemonic == ITEM_DLM:
+                lines[index] = "DLM. SPACE : Column Data Section Delimiter"
+            elif mnemonic == "WRAP":
+                lines[index] = "WRAP. NO : One line per depth step"
+    lines[data_section[1] + 1 : data_section[2] + 1] = [data]
+    return "\n".join(lines) + "\n"
 
 
 def _las2_metadata(
@@ -226,19 +231,37 @@ def _read_las2(
     content: str, file_lines: list[str], file_meta: list[tuple[str, int, int]], file_path: str, well_name: str | None
 ) -> tuple[list[pl.DataFrame], list[LasSectionMeta]]:
     try:
-        header = lasio.read(StringIO(content), ignore_data=True)
         data_sections = [sm for sm in file_meta if _section_title(sm[0])[0][0].upper() == "A"]
         if len(data_sections) != 1:
             raise LasParseError("LAS 2 file must contain one data section.")
-        wrap = header.version.get("WRAP")
-        if wrap is not None and str(wrap.value).upper() == "YES":
-            content = _unwrap_las2(file_lines, data_sections[0], len(header.curves))
+        curves, metadata = _las2_metadata(file_lines, file_meta, LAS3Reader(file_path, well_name))
+        version = metadata["headers"]["version"]
+        dlm = find_header_item(version, ITEM_DLM)
+        declared_delimiter = dlm["value"] if dlm is not None else DELIMITER_SPACE
+        delimiter = declared_delimiter.upper() or DELIMITER_SPACE
+        try:
+            separator = DELIMITER_MAP[delimiter]
+        except KeyError:
+            raise LasParseError(f"Unsupported LAS delimiter: {delimiter!r}") from None
+        wrap = find_header_item(version, "WRAP")
+        wrapped = wrap is not None and wrap["value"].upper() == "YES"
+        _, start, end = data_sections[0]
+        rows = _iter_las2_rows(file_lines[start + 1 : end + 1], len(curves), separator, wrapped=wrapped)
+        if wrapped or declared_delimiter != DELIMITER_SPACE:
+            unwrapped = _unwrap_las2(rows, len(curves)) if wrapped else list(rows)
+            null_item = find_header_item(metadata["headers"]["well"], "NULL")
+            null_value = null_item["value"] if null_item is not None else "-9999"
+            unwrapped = _replace_missing_delimited_values(unwrapped, separator, null_value)
+            data = _serialize_las_data_rows(unwrapped, " ")
+            content = _rewrite_las2_data(file_lines, file_meta, data_sections[0], data)
         else:
-            _validate_las2_unwrapped_rows(file_lines, data_sections[0], len(header.curves))
-        las = lasio.read(StringIO(content), null_policy="none")
+            for _ in rows:
+                pass
+        # Preserve lasio's comma policy so it doesn't treat commas inside quoted fields as decimal points.
+        read_policy = "comma-delimiter" if delimiter == DELIMITER_COMMA else "default"
+        las = lasio.read(StringIO(content), null_policy="none", read_policy=read_policy)
         if not las.curves or las.curves[0].data is None or not len(las.curves[0].data):
             raise LasParseError("LAS file contains no data.")
-        curves, metadata = _las2_metadata(file_lines, file_meta, LAS3Reader(file_path, well_name))
         frame = pl.DataFrame([pl.Series(curve.mnemonic, curve.data.tolist(), strict=False) for curve in las.curves])
         if len(curves) != frame.width:
             raise LasParseError("LAS 2 curve definitions do not match the data columns.")
@@ -693,7 +716,12 @@ class LAS3Reader:
         Reads one section line
         """
         content, format_spec, association = split_header_fields(line) if las3 else (line, None, None)
-        items = reader.read_header_line(content)
+        try:
+            items = reader.read_header_line(content)
+        except AttributeError as exc:
+            if not las3:
+                raise LasParseError(f"Could not parse LAS 2 header line: {line!r}") from exc
+            raise
         header = LasHeaderItem(
             mnemonic=items["name"],
             unit=items["unit"],

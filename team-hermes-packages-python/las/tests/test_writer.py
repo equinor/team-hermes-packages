@@ -75,22 +75,24 @@ class TestWriteLasToStream:
         version_start = content.index("~Version")
         well_start = content.index("~Well")
         parameter_start = content.index("~Parameter")
-        version_headers = {
-            item["name"]: item["value"]
+        version_items = [
+            lasio.reader.read_header_line(line)
             for line in content[version_start:well_start].splitlines()[1:]
             if line.strip() and not line.lstrip().startswith("#")
-            for item in [lasio.reader.read_header_line(line)]
-        }
-        well_headers = {
-            item["name"]: item["value"]
+        ]
+        well_items = [
+            lasio.reader.read_header_line(line)
             for line in content[well_start:parameter_start].splitlines()[1:]
             if line.strip() and not line.lstrip().startswith("#")
-            for item in [lasio.reader.read_header_line(line)]
-        }
+        ]
+        version_headers = {item["name"]: item["value"] for item in version_items}
+        well_headers = {item["name"]: item["value"] for item in well_items}
 
+        assert [item["name"] for item in version_items[:3]] == ["VERS", "WRAP", "DLM"]
         assert version_headers["VERS"] == "3.0"
         assert version_headers["WRAP"].upper() == "NO"
         assert version_headers["DLM"].upper() in {"SPACE", "COMMA", "TAB"}
+        assert [item["name"] for item in well_items[:3]] == ["STRT", "STOP", "STEP"]
         assert {"STRT", "STOP", "STEP", "NULL", "COMP", "WELL", "FLD", "LOC", "SRVC", "CTRY", "DATE"} <= set(
             well_headers
         )

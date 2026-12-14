@@ -26,9 +26,12 @@ its curve definitions and headers. The reader reports parse errors as
 `LasParseError`, a subclass of `ValueError`.
 
 Numeric columns keep the file's missing-value marker (for example, `-9999`).
-Use the matching section's well `NULL` header to replace it if you need Polars
-nulls. In LAS 3 text columns, an unquoted marker becomes a null, while a quoted
-marker stays text.
+The reader honors `DLM` (`SPACE`, `COMMA`, or `TAB`) in both LAS 2 and LAS 3.
+If `DLM` is absent, the reader uses `SPACE`.
+Empty comma- or tab-delimited data fields are read as that marker; space-
+delimited data must use the marker explicitly. Use the matching section's well
+`NULL` header to replace it if you need Polars nulls. In LAS 3 text columns, an
+unquoted marker becomes a null, while a quoted marker stays text.
 
 ## Writing
 
