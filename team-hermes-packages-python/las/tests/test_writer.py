@@ -276,6 +276,10 @@ class TestWriteLasToStream:
         las.append_curve("PHIT", porosity, unit="v/v", descr="Porosity {F}")
 
         content = write_las_to_stream(las, null_value=NULL_VALUE, version=version).getvalue()
+        if version == "2.0":
+            data_section = content.split("~ASCII", 1)[1]
+            assert "0.0000000001" in data_section
+            assert "1e-10" not in data_section
         data, metadata = read_las(content.encode(), "precise.las")
 
         assert data[0].rows() == list(zip(depths, porosity, strict=True))

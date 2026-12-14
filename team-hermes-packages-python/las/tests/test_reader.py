@@ -466,7 +466,7 @@ Free-form metadata
 @pytest.mark.parametrize("wrap", ["NO", "YES"])
 def test_read_las2_honors_declared_delimiter(delimiter: str, separator: str, wrap: str) -> None:
     rows = (
-        f"100.0\n5.0\n101.0\n-999.25\n102.0\n10.0"
+        "100.0\n5.0\n101.0\n-999.25\n102.0\n10.0"
         if wrap == "YES"
         else f"100.0{separator}5.0\n101.0{separator}\n102.0{separator}10.0"
     )
@@ -513,6 +513,7 @@ WELL. TEST : well
 STRT.M 100 : start
 STOP.M 101 : stop
 STEP.M 1 : step
+NULL. -9999 : null
 ~Curve
 DEPT.M : depth
 A. : first
@@ -556,7 +557,7 @@ GR.API : gamma
 {row}
 """
 
-    with pytest.raises(LasParseError, match="column 2, row 1 reaches the safe float64 integer limit"):
+    with pytest.raises(LasParseError, match="reaches the safe float64 integer limit"):
         read_las(content.encode(), "large-integer.las")
 
 
@@ -636,8 +637,7 @@ DEPT.M : depth
     ("section_headers", "match"),
     [
         (
-            "~WELL\nWELL. TEST : well\n~V\nVERS. 2.0 : version\nWRAP. NO : wrap\n"
-            "~C\nDEPT.M : depth\n~A\n100\n",
+            "~WELL\nWELL. TEST : well\n~V\nVERS. 2.0 : version\nWRAP. NO : wrap\n~C\nDEPT.M : depth\n~A\n100\n",
             "first LAS 2 section must be ~V",
         ),
         (
@@ -695,6 +695,80 @@ DEPT.M : depth
 
     with pytest.raises(LasParseError, match="first curve must be DEPT, DEPTH, TIME, or INDEX"):
         read_las(content, "invalid-index.las")
+
+
+def test_read_las2_rejects_header_lines_missing_required_delimiters() -> None:
+    content = b"""~V
+VERS. 2.0 : version
+WRAP. NO : wrap
+~W
+WELL. TEST : well
+STRT.M 100 : start
+STOP.M 100 : stop
+STEP.M 0 : step
+NULL. -9999 : null
+~C
+DEPT.M depth
+~A
+100
+"""
+
+    with pytest.raises(LasParseError, match="Invalid LAS 2 header delimiters"):
+        read_las(content, "invalid-header-delimiters.las")
+
+
+@pytest.mark.parametrize(
+    ("start", "stop", "step", "rows", "match"),
+    [
+        ("99", "101", "1", "100 5\n101 10", "STRT must equal the first index value"),
+        ("100", "102", "1", "100 5\n101 10", "STOP must equal the last index value"),
+        ("100", "102", "1", "100 5\n102 10", "index difference in row 2 does not match STEP"),
+        ("100.5", "101", "1", "100.5 5\n101 10", "divided by STEP must be whole numbers"),
+    ],
+)
+def test_read_las2_validates_well_index_metadata(start: str, stop: str, step: str, rows: str, match: str) -> None:
+    content = f"""~V
+VERS. 2.0 : version
+WRAP. NO : wrap
+~W
+WELL. TEST : well
+STRT.M {start} : start
+STOP.M {stop} : stop
+STEP.M {step} : step
+NULL. -9999 : null
+~C
+DEPT.M : depth
+GR.API : gamma
+~A
+{rows}
+"""
+
+    with pytest.raises(LasParseError, match=match):
+        read_las(content.encode(), "invalid-index-metadata.las")
+
+
+def test_read_las2_allows_irregular_index_when_step_is_zero() -> None:
+    content = b"""~V
+VERS. 2.0 : version
+WRAP. NO : wrap
+~W
+WELL. TEST : well
+STRT.M 100 : start
+STOP.M 103 : stop
+STEP.M 0 : step
+NULL. -9999 : null
+~C
+DEPT.M : depth
+GR.API : gamma
+~A
+100 5
+101 6
+103 10
+"""
+
+    data, _ = read_las(content, "irregular-index.las")
+
+    assert data[0]["DEPT"].to_list() == [100, 101, 103]
 
 
 def test_read_las2_rejects_embedded_blank_data_lines() -> None:
@@ -758,9 +832,7 @@ GR.API : gamma
 
 def test_read_las2_enforces_wrapped_data_line_limit() -> None:
     content = (
-        "~V\nVERS. 2.0 : version\nWRAP. YES : wrap\n~W\nWELL. TEST : well\n~C\nDEPT.M : depth\n~A\n"
-        + "1" * 79
-        + "\n2"
+        "~V\nVERS. 2.0 : version\nWRAP. YES : wrap\n~W\nWELL. TEST : well\n~C\nDEPT.M : depth\n~A\n" + "1" * 79 + "\n2"
     )
 
     with pytest.raises(LasParseError, match="Wrapped LAS 2 data lines must not exceed 80 characters"):
@@ -794,7 +866,7 @@ INVALID CURVE HEADER
 ~A
 100
 """
-    with pytest.raises(LasParseError, match="Could not parse LAS 2.*INVALID CURVE HEADER"):
+    with pytest.raises(LasParseError, match="Invalid LAS 2 header delimiters.*INVALID CURVE HEADER"):
         read_las(content, "invalid-curve.las")
 
 

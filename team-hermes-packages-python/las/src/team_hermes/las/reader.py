@@ -199,8 +199,7 @@ def _validate_las2_numeric_values(values: list[tuple[str, bool]], separator: str
             continue
         if not re.fullmatch(r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)", value):
             raise LasParseError(
-                f"LAS 2 data value must be a decimal or integer; found {value!r} "
-                f"in column {column}, row {row_number}."
+                f"LAS 2 data value must be a decimal or integer; found {value!r} in column {column}, row {row_number}."
             )
 
 
@@ -273,6 +272,31 @@ def _validate_las2_section_structure(file_meta: list[tuple[str, int, int]]) -> N
             raise LasParseError(f"LAS 2 file is missing required ~{section_type} section.")
 
 
+def _validate_las2_header_delimiters(file_lines: list[str], file_meta: list[tuple[str, int, int]]) -> None:
+    for title, start, end in file_meta:
+        section_type = _section_title(title)[0][0].upper()
+        if section_type not in {"V", "W", "C", "P"}:
+            continue
+        for line_number, line in enumerate(file_lines[start + 1 : end + 1], start=start + 2):
+            stripped = line.strip()
+            if not stripped or stripped.startswith("#"):
+                continue
+            dot = line.find(".")
+            space = line.find(" ", dot + 1) if dot >= 0 else -1
+            colon = line.rfind(":")
+            mnemonic = line[:dot].strip() if dot >= 0 else ""
+            units = line[dot + 1 : space] if dot >= 0 and space >= 0 else ""
+            if (
+                dot < 0
+                or space < 0
+                or colon <= space
+                or not mnemonic
+                or any(character.isspace() or character in ".:" for character in mnemonic)
+                or any(character.isspace() or character == ":" for character in units)
+            ):
+                raise LasParseError(f"Invalid LAS 2 header delimiters on line {line_number}: {line!r}.")
+
+
 def _validate_las2_index_rows(
     rows: Iterable[list[tuple[str, bool]]], well: LasHeaderSection, index_curve: LasHeaderItem
 ) -> None:
@@ -283,7 +307,8 @@ def _validate_las2_index_rows(
 
     def decimal_value(name: str) -> Decimal:
         item = headers[name]
-        assert item is not None
+        if item is None:
+            raise LasParseError(f"LAS 2 well section is missing required value: {name}.")
         value = item["value"]
         if not re.fullmatch(r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)", value):
             raise LasParseError(f"LAS 2 {name} value must be a decimal or integer; found {value!r}.")
@@ -313,7 +338,9 @@ def _validate_las2_index_rows(
     for row_number, row in enumerate(rows, start=1):
         token = row[0][0]
         if not re.fullmatch(r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)", token):
-            raise LasParseError(f"LAS 2 index value must be a decimal or integer; found {token!r} in row {row_number}.")
+            raise LasParseError(
+                f"LAS 2 index value must be a decimal or integer; found {token!r} in row {row_number}."
+            )
         value = Decimal(token)
         first = value if first is None else first
         if previous is not None:
@@ -340,6 +367,7 @@ def _read_las2(
 ) -> tuple[list[pl.DataFrame], list[LasSectionMeta]]:
     try:
         _validate_las2_section_structure(file_meta)
+        _validate_las2_header_delimiters(file_lines, file_meta)
         data_sections = [sm for sm in file_meta if _section_title(sm[0])[0][0].upper() == "A"]
         if len(data_sections) != 1:
             raise LasParseError("LAS 2 file must contain one data section.")

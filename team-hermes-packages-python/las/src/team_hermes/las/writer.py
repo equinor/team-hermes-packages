@@ -539,7 +539,27 @@ def _write_las2(las: lasio.LASFile) -> io.StringIO:
         dlm_item.value = "SPACE"
     stream = io.StringIO()
     output_las.write(stream, version=2.0, STRT=start, STOP=stop, STEP=step, fmt="%.17g")
-    return io.StringIO(stream.getvalue())
+    return io.StringIO(_expand_las2_exponential_values(stream.getvalue()))
+
+
+def _expand_las2_exponential_values(content: str) -> str:
+    output: list[str] = []
+    in_data_section = False
+    for line in content.splitlines(keepends=True):
+        if line.lstrip().startswith("~"):
+            in_data_section = line.lstrip()[1:2].upper() == "A"
+        elif in_data_section and line.strip() and not line.lstrip().startswith("#"):
+
+            def expand(match: re.Match[str]) -> str:
+                token = match.group(0)
+                if token.startswith('"') or not re.search(r"[eE]", token):
+                    return token
+                number = _parse_decimal(token)
+                return format(number, "f") if number is not None else token
+
+            line = _DATA_TOKEN_PATTERN.sub(expand, line)
+        output.append(line)
+    return "".join(output)
 
 
 def write_las_to_stream(
