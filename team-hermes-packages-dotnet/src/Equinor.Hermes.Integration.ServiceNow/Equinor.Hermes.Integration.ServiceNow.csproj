@@ -6,4 +6,8 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
 
+  <ItemGroup>
+    <ProjectReference Include="..\Equinor.Hermes.Core\Equinor.Hermes.Core.csproj" />
+  </ItemGroup>
+
 </Project>

@@ -14,4 +14,5 @@
   <Project Path="Equinor.Hermes.Storage.Azure/Equinor.Hermes.Storage.Azure.csproj" Id="05d26138-d460-4f81-b942-4a606e3fb195" />
   <Project Path="Equinor.Hermes.Testing/Equinor.Hermes.Testing.csproj" Id="2a504040-80d0-4333-a586-55b2701529b3" />
   <Project Path="Equinor.Hermes.Validation/Equinor.Hermes.Validation.csproj" Id="81da1bbf-6d75-41cb-9154-14d0b8d55023" />
+  <Project Path="WellcoreDb.Api/WellcoreDb.Api.csproj" Id="329455ca-a223-442d-b098-64d67b6f578a" />
 </Solution>
