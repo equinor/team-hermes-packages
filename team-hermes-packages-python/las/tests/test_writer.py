@@ -1,34 +1,14 @@
 from decimal import Decimal
+from io import StringIO
 from typing import Literal
 
 import lasio
 import pytest
 
-from team_hermes.las import read_las
-from team_hermes.las.writer import (
-    _compute_step,
-    _format_data_value,
-    _normalize_null_values,
-    write_las_to_stream,
-)
+from team_hermes.las import read_las, write_las_to_stream
 
 NULL_VALUE = -9999.0
-
-
-class TestComputeStep:
-    def test_returns_zero_for_irregular_index(self) -> None:
-        # Core plug depths are never evenly spaced; LAS 3.0 requires STEP = 0 in that case
-        assert _compute_step([2328.0, 2328.35, 2328.65, 2329.0]) == 0.0
-
-    def test_returns_increment_for_regular_index(self) -> None:
-        assert _compute_step([100.0, 100.1, 100.2, 100.3]) == Decimal("0.1")
-
-    def test_returns_zero_for_small_but_real_increment_changes(self) -> None:
-        assert _compute_step([100.0, 100.1, 100.2000000005]) == 0
-
-    def test_returns_zero_for_fewer_than_two_rows(self) -> None:
-        assert _compute_step([100.0]) == 0.0
-        assert _compute_step([]) == 0.0
+_FLOAT_EXACT_INTEGER_LIMIT = 2**53
 
 
 def _minimal_las(depths: list[float]) -> lasio.LASFile:
@@ -39,36 +19,24 @@ def _minimal_las(depths: list[float]) -> lasio.LASFile:
     return las
 
 
-_FLOAT_EXACT_INTEGER_LIMIT = 2**53
-
-
-class TestNormalizeNullValues:
-    def test_compares_large_integers_exactly(self) -> None:
-        line = f"{_FLOAT_EXACT_INTEGER_LIMIT - 1} {_FLOAT_EXACT_INTEGER_LIMIT} {_FLOAT_EXACT_INTEGER_LIMIT + 1} nan"
-
-        normalized = _normalize_null_values(line, _FLOAT_EXACT_INTEGER_LIMIT)
-
-        assert normalized.split() == [
-            str(_FLOAT_EXACT_INTEGER_LIMIT - 1),
-            str(_FLOAT_EXACT_INTEGER_LIMIT),
-            str(_FLOAT_EXACT_INTEGER_LIMIT + 1),
-            str(_FLOAT_EXACT_INTEGER_LIMIT),
-        ]
-
-    def test_treats_equal_decimal_spellings_as_null(self) -> None:
-        assert _normalize_null_values("-9999.00 -9.999E3 -9998.5", -9999).split() == ["-9999", "-9999", "-9998.5"]
-
-
 class TestWriteLasToStream:
-    def test_writes_las2_and_preserves_other_section(self) -> None:
+    def test_las2_stream_is_readable_by_lasio_and_preserves_other_section(self) -> None:
         las = _minimal_las([100.0, 101.0])
+        las.well["NULL"].value = -123.25
         las.other = "Free-form metadata"
-        content = write_las_to_stream(las, null_value=NULL_VALUE, version="2.0").getvalue()
-        assert "VERS.   2.0" in content
-        assert "~Other" in content
-        data, metadata = read_las(content.encode(), "log.las")
-        assert data[0].row(1) == (101.0, float(NULL_VALUE))
-        assert metadata[0]["headers"]["other"] == "Free-form metadata"
+
+        with write_las_to_stream(las, null_value=-123.25, version="2.0") as stream:
+            parsed = lasio.read(StringIO(stream.read()), null_policy="none")
+
+        assert parsed.version["VERS"].value == 2.0
+        assert parsed.well["NULL"].value == -123.25
+        assert parsed.keys() == ["DEPTH", "PHIT"]
+        assert parsed.data.tolist() == [[100.0, 0.1], [101.0, -123.25]]
+        assert parsed.other.strip() == "Free-form metadata"
+
+    def test_las2_export_rejects_core_dataset(self) -> None:
+        with pytest.raises(ValueError, match="LAS 2 cannot represent a LAS 3 Core data set"):
+            write_las_to_stream(_minimal_las([100.0]), null_value=NULL_VALUE, version="2.0", dataset_type="core")
 
     @pytest.mark.parametrize("delimiter", ["COMMA", "TAB"])
     def test_las2_export_declares_space_delimiter_without_mutating_input(self, delimiter: str) -> None:
@@ -130,7 +98,9 @@ class TestWriteLasToStream:
     def test_core_export_adds_required_coordinate_headers(self) -> None:
         content = write_las_to_stream(_minimal_las([100.0]), null_value=NULL_VALUE, dataset_type="core").getvalue()
 
-        assert all(f"{mnemonic}." in content for mnemonic in ("LATI", "LONG", "GDAT"))
+        _, metadata = read_las(content.encode(), "coordinates.las")
+        well = metadata[0]["headers"]["well"]
+        assert {name: well[name]["value"] for name in ("LATI", "LONG", "GDAT")} == {"LATI": "", "LONG": "", "GDAT": ""}
 
     def test_core_export_supports_non_numeric_first_column(self) -> None:
         las = lasio.LASFile()
@@ -212,50 +182,40 @@ class TestWriteLasToStream:
         with pytest.raises(ValueError, match="null value must match"):
             write_las_to_stream(las, null_value=null_value, version="2.0")
 
-    def test_writes_step_zero_for_irregular_index(self) -> None:
-        content = write_las_to_stream(
-            _minimal_las([2328.0, 2328.35, 2328.65, 2329.0]), null_value=NULL_VALUE
-        ).getvalue()
+    @pytest.mark.parametrize(
+        ("depths", "step"),
+        [
+            ([100.0], "0"),
+            ([100.0, 100.1, 100.2, 100.3], "0.1"),
+            ([100.0, 100.1, 100.2000000005], "0"),
+            ([2328.0, 2328.35, 2328.65, 2329.0], "0"),
+        ],
+        ids=["single-row", "regular", "almost-regular", "irregular"],
+    )
+    def test_writes_index_headers(self, depths: list[float], step: str) -> None:
+        content = write_las_to_stream(_minimal_las(depths), null_value=NULL_VALUE).getvalue()
 
-        _, metadata = read_las(content.encode(), "irregular.las")
-        assert Decimal(metadata[0]["headers"]["well"]["STEP"]["value"]) == 0
+        _, metadata = read_las(content.encode(), "index-headers.las")
+        well = metadata[0]["headers"]["well"]
+        assert Decimal(well["STRT"]["value"]) == Decimal(str(depths[0]))
+        assert Decimal(well["STOP"]["value"]) == Decimal(str(depths[-1]))
+        assert Decimal(well["STEP"]["value"]) == Decimal(step)
 
-    def test_writes_constant_step_for_regular_index(self) -> None:
+    def test_writes_las3_log_with_normalized_nulls(self) -> None:
         content = write_las_to_stream(_minimal_las([100.0, 100.5, 101.0, 101.5]), null_value=NULL_VALUE).getvalue()
 
-        _, metadata = read_las(content.encode(), "regular.las")
-        assert Decimal(metadata[0]["headers"]["well"]["STEP"]["value"]) == Decimal("0.5")
-
-    def test_writes_start_and_stop_of_index(self) -> None:
-        content = write_las_to_stream(_minimal_las([100.0, 100.5, 101.0, 101.5]), null_value=NULL_VALUE).getvalue()
-
-        _, metadata = read_las(content.encode(), "log.las")
-        assert Decimal(metadata[0]["headers"]["well"]["STRT"]["value"]) == Decimal("100.0")
-        assert Decimal(metadata[0]["headers"]["well"]["STOP"]["value"]) == Decimal("101.5")
-
-    def test_converts_output_to_las3(self) -> None:
-        content = write_las_to_stream(_minimal_las([100.0, 100.5, 101.0, 101.5]), null_value=NULL_VALUE).getvalue()
-
-        assert "VERS.   3.0 : CWLS log ASCII Standard -VERSION 3.0" in content
-        assert "DLM . SPACE : Column Data Section Delimiter" in content
-        assert "~Parameter" in content
-        assert "~Params" not in content
-        assert "~Other" not in content
-        assert content.index("~Parameter") < content.index("~Curve") < content.index("~ASCII")
-
-    def test_writes_curves_and_data_rows_with_normalized_nulls(self) -> None:
-        content = write_las_to_stream(_minimal_las([100.0, 100.5, 101.0, 101.5]), null_value=NULL_VALUE).getvalue()
-
-        curve_section, data_section = content.split("~Curve Information")[1].split("~ASCII")
-        assert "DEPTH.m    : Depth" in curve_section
-        assert "PHIT .v/v  : Porosity" in curve_section
-        rows = [line.split() for line in data_section.splitlines()[1:] if line.strip()]
-        assert rows == [
+        sections = [line.split()[0] for line in content.splitlines() if line.startswith("~")]
+        assert sections == ["~Version", "~Well", "~Parameter", "~Curve", "~ASCII"]
+        assert [line.split() for line in content.split("~ASCII", 1)[1].splitlines()[1:]] == [
             ["100.0", "0.1"],
             ["100.5", str(NULL_VALUE)],
             ["101.0", "0.3"],
             ["101.5", "0.4"],
         ]
+        _, metadata = read_las(content.encode(), "log.las")
+        assert metadata[0]["headers"]["version"]["VERS"]["value"] == "3.0"
+        assert metadata[0]["curves"]["PHIT"]["unit"] == "v/v"
+        assert metadata[0]["curves"]["PHIT"]["description"] == "Porosity"
 
     @pytest.mark.parametrize("version", ["2.0", "3.0"])
     def test_preserves_numeric_values_and_index_header_precision(self, version: Literal["2.0", "3.0"]) -> None:
@@ -320,37 +280,38 @@ class TestWriteLasToStream:
             ("S8", None, " -9999.0"),
         ],
     )
-    def test_formats_explicit_widths_and_exponents(self, format_spec: str, value: object, expected: str) -> None:
-        assert _format_data_value(value, format_spec, Decimal("-9999")) == expected
+    def test_formats_explicit_widths_and_exponents(
+        self, format_spec: str, value: int | float | str | None, expected: str
+    ) -> None:
+        las = _minimal_las([100.0])
+        las.append_curve("SAMPLE", [value], descr=f"Sample {{{format_spec}}}")
+
+        content = write_las_to_stream(las, null_value=NULL_VALUE).getvalue()
+
+        assert content.splitlines()[-1] == f"100.0 0.1 {expected}"
 
     @pytest.mark.parametrize(
-        ("format_spec", "value"),
+        ("format_spec", "value", "message"),
         [
-            ("F4.2", 12.3),
-            ("F3.2", 0.1),
-            ("I2", -42),
-            ("I0", 1),
-            ("E0.00E+00", 1.234),
-            ("E0.00E+00", 1e100),
-            ("S2", "ABC"),
-            ("S0", "A"),
-            ("S5", None),
+            ("F4.2", 12.3, "exceeds the width of format F4.2"),
+            ("F3.2", 0.1, "Invalid LAS format: 'F3.2'"),
+            ("I2", -42, "exceeds the width of format I2"),
+            ("I0", 1, "Invalid LAS format: 'I0'"),
+            ("E0.00E+00", 1.234, "would lose precision"),
+            ("E0.00E+00", 1e-100, "exceeds the exponent width"),
+            ("S2", "ABC", "does not fit format S2"),
+            ("S0", "A", "does not fit format S0"),
+            ("S5", None, "exceeds the width of format S5"),
         ],
     )
-    def test_rejects_values_that_do_not_fit_declared_formats(self, format_spec: str, value: object) -> None:
-        with pytest.raises(ValueError):
-            _format_data_value(value, format_spec, Decimal("-9999"))
-
-    def test_writes_declared_widths_and_exponential_format(self) -> None:
+    def test_rejects_values_that_do_not_fit_declared_formats(
+        self, format_spec: str, value: int | float | str | None, message: str
+    ) -> None:
         las = _minimal_las([100.0])
-        las.append_curve("FLOAT", [12.45], descr="Float {F10.4}")
-        las.append_curve("COUNT", [42], descr="Count {I5}")
-        las.append_curve("EXP", [12300000], descr="Exponential {E0.00E+00}")
+        las.append_curve("SAMPLE", [value], descr=f"Sample {{{format_spec}}}")
 
-        content = write_las_to_stream(las, null_value=NULL_VALUE, dataset_type="core").getvalue()
-        assert content.splitlines()[-1] == "100.0 0.1    12.4500    42 1.23E+07"
-        data, _ = read_las(content.encode(), "formats.las")
-        assert data[0].row(0) == (100.0, 0.1, 12.45, 42, 12300000.0)
+        with pytest.raises(ValueError, match=message):
+            write_las_to_stream(las, null_value=NULL_VALUE)
 
     @pytest.mark.parametrize(
         "index",
@@ -428,6 +389,17 @@ class TestWriteLasToStream:
 
         assert "RUN_DEPTH[1].m 100.0 200.0 : depth interval {F} | RUN[1] RUN[2]" in content
 
+    @pytest.mark.parametrize(
+        ("value", "message"),
+        [("first\nsecond", "cannot contain line breaks"), ('ACME "Inc"', "contains unsupported double quotes")],
+    )
+    def test_rejects_unrepresentable_scalar_parameter_values(self, value: str, message: str) -> None:
+        las = _minimal_las([100.0])
+        las.params.append(lasio.HeaderItem("COMPANY", value=value, descr="Company {S}"))
+
+        with pytest.raises(ValueError, match=f"LAS parameter COMPANY {message}"):
+            write_las_to_stream(las, null_value=NULL_VALUE)
+
     def test_preserves_explicit_exponential_and_integer_formats(self) -> None:
         las = _minimal_las([100.0])
         las.append_curve("SMALL", [1e-10], descr="Small {E}")
@@ -438,10 +410,12 @@ class TestWriteLasToStream:
         assert content.splitlines()[-1].split()[-2:] == ["1.0E-10", "42"]
 
     @pytest.mark.parametrize("version", ["2.0", "3.0"])
-    def test_rejects_integer_values_at_float64_precision_limit(self, version: Literal["2.0", "3.0"]) -> None:
+    @pytest.mark.parametrize(("value", "format_spec"), [(9007199254740992, "I"), (9007199254740993, "F")])
+    def test_rejects_integer_values_at_float64_precision_limit(
+        self, version: Literal["2.0", "3.0"], value: int, format_spec: str
+    ) -> None:
         las = _minimal_las([100.0])
-        las.append_curve("IDENTIFIER", [9007199254740993], descr="Identifier {I}")
-        las.append_curve("LARGE", [9007199254740993], descr="Large {F}")
+        las.append_curve("SAMPLE", [value], descr=f"Sample {{{format_spec}}}")
 
         with pytest.raises(ValueError, match="safe float64 integer limit"):
             write_las_to_stream(las, null_value=NULL_VALUE, version=version)

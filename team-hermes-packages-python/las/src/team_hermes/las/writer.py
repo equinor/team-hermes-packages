@@ -12,6 +12,7 @@ import lasio
 from .headers import split_header_fields, value_format
 
 _DATA_TOKEN_PATTERN = re.compile(r'"(?:[^"]|"")*"|\S+')
+_QUOTED_HEADER_VALUE = re.compile(r'"[^"]*"')
 _LAS3_DLM_LINE = "DLM . SPACE : Column Data Section Delimiter\n"
 _FLOAT64_INTEGER_LIMIT = 2**53
 _LINE_BREAKS = "\r\n\v\f\x1c\x1d\x1e\x85\u2028\u2029"
@@ -321,8 +322,8 @@ def _convert_parameter_line_delimiters(line: str, separator: str, null_value: in
     item = lasio.reader.read_header_line(content)
     if item["name"].casefold() == "dlm":
         return line
+    value = item["value"]
     if separator == " ":
-        value = item["value"]
         if not value or value.startswith('"') or not any(character.isspace() for character in value):
             return line
         if format_spec is None:
@@ -331,8 +332,8 @@ def _convert_parameter_line_delimiters(line: str, separator: str, null_value: in
         elif value_format(format_spec)[:1].upper() in ("F", "E", "I"):
             return line
         value = _format_data_value(value, format_spec or "S", _null_value_as_decimal(null_value))
-    else:
-        value = _convert_parameter_delimiter(item["value"], separator, null_value)
+    elif not _QUOTED_HEADER_VALUE.fullmatch(value):
+        value = _convert_parameter_delimiter(value, separator, null_value)
     rebuilt = f"{item['name']}.{item['unit']} {value} : {item['descr']}"
     if format_spec is not None:
         rebuilt += f" {{{format_spec}}}"
@@ -412,6 +413,35 @@ def _well_values_to_quote(las: lasio.LASFile) -> list[tuple[lasio.HeaderItem, st
     return values
 
 
+def _quote_parameter_values(header: lasio.LASFile, separator: str | None, null_value: Decimal) -> None:
+    for item in header.params:
+        value = item.value
+        if not isinstance(value, str) or not value:
+            continue
+        if any(character in value for character in _LINE_BREAKS):
+            raise ValueError(f"LAS parameter {item.mnemonic} cannot contain line breaks.")
+        if _QUOTED_HEADER_VALUE.fullmatch(value):
+            continue
+
+        _, format_spec, _ = split_header_fields(item.descr)
+        if format_spec is not None and format_spec[:1].upper() in ("A", "F", "E", "I"):
+            continue
+        if '"' in value:
+            raise ValueError(f"LAS parameter {item.mnemonic} contains unsupported double quotes.")
+        has_whitespace = any(character.isspace() for character in value)
+        has_separator = separator is not None and separator in value
+        if not (has_whitespace or has_separator or any(character in value for character in "{}|")):
+            continue
+        if format_spec is None and (has_separator or value.strip()):
+            fields = value.split(separator)
+            if all(not field.strip() or _parse_decimal(field) is not None for field in fields):
+                continue
+        if separator is None and has_whitespace:
+            item.value = _format_data_value(value, format_spec or "S", null_value)
+        else:
+            item.value = f'"{value}"'
+
+
 def _validated_null_value(las: lasio.LASFile, null_value: int | float) -> Decimal:
     sentinel = _null_value_as_decimal(null_value)
     if not sentinel.is_finite():
@@ -463,10 +493,11 @@ def _write_las3(
     header, formats = _las3_header(las)
     for item, value in _well_values_to_quote(header):
         item.value = f'"{value}"'
+    dlm_item = header.version.get("DLM")
+    source_delimiter = str(dlm_item.value or "SPACE").strip().upper() if dlm_item is not None else "SPACE"
+    _quote_parameter_values(header, _source_separator(source_delimiter), sentinel)
     stream = io.StringIO()
     header.write(stream, version=2.0, wrap=False, STRT=start, STOP=stop, STEP=step)
-    dlm_item = las.version.get("DLM")
-    source_delimiter = str(dlm_item.value or "SPACE").strip().upper() if dlm_item is not None else "SPACE"
     stream = io.StringIO(
         convert_las2_to_las3(
             stream.getvalue(),

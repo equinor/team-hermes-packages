@@ -1,16 +1,14 @@
 # Team Hermes LAS
 
-A limited internal helper for reading and writing LAS 2.0 and 3.0 well log files.
-It is **not** a general or complete LAS 3 library: it covers the conventional
-sections and data sets that Team Hermes
-applications exchange. See [Limitations](#limitations) before relying on it.
-
-Runtime dependencies are [lasio](https://github.com/kinverarity1/lasio) and
-[Polars](https://pola.rs/). No other Team Hermes package is required.
+Read LAS 2.0 and 3.0 well-log files into [Polars](https://pola.rs/) DataFrames,
+or write a single data set from a [lasio](https://github.com/kinverarity1/lasio)
+`LASFile`. The package covers the layouts used by Team Hermes, not the full
+[LAS 3 specification](https://www.bc-er.ca/files/operations-documentation/Energy-Resource-Activity-Operations-Manual/Supporting-Documents/las3filestructure.pdf).
 
 ## Installation
 
-Build from this repository and install the wheel into an activated environment:
+From the repository root, build and install the wheel into an activated Python
+3.12+ environment:
 
 ```shell
 mise run python:build
@@ -19,102 +17,58 @@ uv pip install team-hermes-packages-python/dist/team_hermes_las-*.whl
 
 See the [Python workspace guide](../README.md) for development prerequisites.
 
-## Usage
+## Reading
 
-Import the public API from `team_hermes.las`:
+Pass the file contents as bytes to `read_las(raw, file_path)`. The path is
+recorded in the metadata; the reader does not open it. The function returns
+`(frames, metadata)`: one DataFrame per data section, paired by position with
+its curve definitions and headers. The reader reports parse errors as
+`LasParseError`, a subclass of `ValueError`.
 
-- `read_las(raw, file_path)` accepts bytes and returns parallel lists of Polars
-  data frames and their section metadata.
-- `write_las_to_stream(las, null_value=..., version="2.0" | "3.0",
-dataset_type="log" | "core")` serializes a populated `lasio.LASFile`.
-- `LasParseError` (a `ValueError`) is raised for the validation failures handled
-  by the reader.
+Numeric columns keep the file's missing-value marker (for example, `-9999`).
+Use the matching section's well `NULL` header to replace it if you need Polars
+nulls. In LAS 3 text columns, an unquoted marker becomes a null, while a quoted
+marker stays text.
 
-Metadata types such as `LasHeaderSection` and `LasSectionMeta` are available from
-`team_hermes.las.types`; `find_header_item` (case-insensitive header lookup) is
-available from `team_hermes.las.reader`.
+## Writing
 
-## Example
+`write_las_to_stream` takes a populated `lasio.LASFile` and returns a text
+stream (`io.StringIO`). Pass a `null_value` that matches the well `NULL`
+header. The default output is LAS 3.0 Log. Set `dataset_type="core"` for LAS 3.0
+Core, or `version="2.0"` for LAS 2.0 Log.
+
+### Example: write and read back a log
 
 ```pycon
 >>> import lasio
 >>> from team_hermes.las import read_las, write_las_to_stream
 >>> las = lasio.LASFile()
 >>> las.well["NULL"].value = -9999
->>> las.append_curve("DEPTH", [100.0, 100.5], unit="m", descr="Depth {F}")
->>> las.append_curve("PHIT", [0.1, -9999], unit="v/v", descr="Porosity {F}")
->>> content = write_las_to_stream(las, null_value=-9999, dataset_type="core").getvalue()
->>> "~Core_Data | Core_Definition" in content
-True
->>> data, metadata = read_las(content.encode(), "example.las")
->>> data[0].rows()
+>>> las.append_curve("DEPTH", [100.0, 100.5], unit="m")
+>>> las.append_curve("PHIT", [0.1, -9999], unit="v/v")
+>>> text = write_las_to_stream(las, null_value=-9999).getvalue()
+>>> frames, metadata = read_las(text.encode("utf-8"), "example.las")
+>>> frames[0].rows()
 [(100.0, 0.1), (100.5, -9999.0)]
 >>> metadata[0]["curves"]["PHIT"]["unit"]
 'v/v'
 
 ```
 
-## Configure
-
-### Reading
-
-LAS 2 input is read using lasio, including wrapped data and first-letter section
-aliases (such as `~Curves` and `~Asc`); LAS 2 `~Other` text is available as
-`headers["other"]`. LAS 3 data sections can refer to shared, indexed definitions.
-The reader preserves numeric null sentinels; callers normalize numeric curves and
-apply each section's declared well `NULL` value. LAS 3 `{S}` columns, including
-array elements such as `{AS;0ms}`, preserve strings and leading zeroes; columns
-inferred as text are also read as strings. Unquoted null sentinels in string
-columns become missing values, while quoted sentinel-looking strings remain text.
-Header and column mnemonics are matched case-insensitively. Measurement units are
-taken from the file's curve definitions.
-
-### Writing
-
-`write_las_to_stream` accepts the null sentinel already configured in the well
-header. LAS 2 output uses lasio's writer with round-trip float precision. LAS 3
-uses lasio for headers and serializes the original curve arrays without its
-five-decimal rounding or mixed-column type coercion. Index headers retain their
-precision; irregular indices declare `STEP` zero. LAS 3 Log indexes must be
-non-null and strictly increasing or decreasing. Numeric `{F}` tokens use decimal
-notation. Strings are quoted and values containing double quotes are rejected.
-Missing formats default to `{S}` for text columns or `{F}` for numeric columns.
-Explicit numeric formats and string widths are honored; values that would be
-rounded, truncated, or exceed a declared width are rejected. Parameter sections
-precede definitions, and `DLM` is set to `SPACE` to match the emitted data.
-Scalar parameter strings containing spaces are quoted; numeric multi-value
-parameters retain their delimiters. Canadian well headers include `PROV`, `UWI`,
-and `LIC`, adding empty values when absent.
-
-Flattened array columns support the `A` format prefix and retain their
-semicolon-separated spacing metadata. An array format without an explicit
-element format defaults to `{F}`.
-
-The serializer produces a single Log or Core data set. Nonempty `~Other` content
-is rejected for LAS 3 rather than discarded. This is not a general, lossless
-LAS 2 to LAS 3 converter.
-
 ## Limitations
 
-The parser matches conventional data/definition sections and returns the current
-normalized table and header representation. It does not preserve all LAS 3 syntax
-or validate the complete specification. Header items expose optional `format` and
-`association` fields separately from their descriptions, including date-time
-formats containing colons. Array grouping and index validation, full format
-validation, association resolution, and arbitrary document structures are not
-implemented. The serializer is limited to one lasio-compatible data set and
-inherits lasio's index assumptions. A more complete LAS document API remains
-future work. Numeric integer values at or beyond the float64 exact-integer limit
-(`2**53`) are rejected rather than silently rounded.
+- Reading returns tables and metadata, not a document you can write back
+  unchanged. LAS 3 array elements remain separate columns, and the reader does
+  not validate full LAS 3 conformance.
+- When writing LAS 3 Log, the first curve is the index. It must have no missing
+  values and must be strictly increasing or strictly decreasing.
+- The LAS 3 writer rejects values that would lose precision or exceed a declared
+  field width. It also rejects nonempty `~Other` content rather than dropping it.
 
 ## Development
 
-The README example is executed with `doctest` as part of the pytest suite.
-Run the checks from the repository root:
+Run the LAS tests, including the example above, from the repository root:
 
 ```shell
 mise run python:test:las
-mise run python:lint
-mise run python:typecheck
-mise run python:build
 ```

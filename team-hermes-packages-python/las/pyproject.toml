@@ -32,6 +32,15 @@ packages = ["src/team_hermes"]
 [tool.hatch.build.targets.sdist]
 include = ["src", "pyproject.toml", "README.md", "LICENSE"]
 
+[tool.uv]
+cache-keys = [
+  { file = "pyproject.toml" },
+  { file = "README.md" },
+  { file = "LICENSE" },
+  { file = "src/**/*.py" },
+  { file = "src/**/py.typed" },
+]
+
 [tool.ruff]
 extend = "../pyproject.toml"
 src = [".", "src"]
