@@ -1,9 +1,11 @@
 # Team Hermes LAS
 
 Read LAS 2.0 and 3.0 well-log files into [Polars](https://pola.rs/) DataFrames,
-or write a single data set from a [lasio](https://github.com/kinverarity1/lasio)
-`LASFile`. The package covers the layouts used by Team Hermes, not the full
-[LAS 3 specification](https://www.bc-er.ca/files/operations-documentation/Energy-Resource-Activity-Operations-Manual/Supporting-Documents/las3filestructure.pdf).
+and write one data set from a [lasio](https://github.com/kinverarity1/lasio)
+`LASFile`. The package handles the layouts Team Hermes uses, not all of the CWLS
+LAS 2.0 (February 2017 update) and
+[LAS 3.0](https://www.bc-er.ca/files/operations-documentation/Energy-Resource-Activity-Operations-Manual/Supporting-Documents/las3filestructure.pdf)
+specifications. Neither reading nor writing certifies that a file conforms to LAS.
 
 ## Installation
 
@@ -17,67 +19,13 @@ uv pip install team-hermes-packages-python/dist/team_hermes_las-*.whl
 
 See the [Python workspace guide](../README.md) for development prerequisites.
 
-## Reading
+## Quick start
 
-Pass the file contents as bytes to `read_las(raw, file_path)`. The path is
-recorded in the metadata; the reader does not open it. The function returns
-`(frames, metadata)`: one DataFrame per data section, paired by position with
-its curve definitions and headers. The reader reports parse errors as
-`LasParseError`, a subclass of `ValueError`.
-
-Numeric columns keep the file's missing-value marker (for example, `-9999`).
-Use the matching section's well `NULL` header to replace it if you need Polars nulls.
-LAS 2 numeric columns are returned as `Float64`; LAS 3 numeric columns may also
-become `Float64` when their values cannot all be parsed as integers. In a
-`Float64` column, integers with an absolute value greater than 2^53
-(9,007,199,254,740,992) may be rounded and lose precision. For exact
-preservation of large identifiers in LAS 3, declare the column as text (`{S}`).
-
-- **LAS 2:** Data is whitespace-separated numbers, not CSV. `DLM` is ignored;
-  for `WRAP=YES`, the curve count determines where each sample ends. Blank and
-  comment lines are skipped. The reader does not reject samples based on their
-  index mnemonic, units, or a stale `STRT`/`STOP`/`STEP` header. Unreadable
-  numbers and incomplete rows still raise `LasParseError`.
-- **LAS 3:** Only `WRAP=NO` is supported. `DLM` may be `SPACE` (the default),
-  `COMMA`, or `TAB`. Quotes protect delimiters in a value. Empty comma- or
-  tab-delimited fields stand for `NULL` (default `-9999` if the header is
-  absent). In text columns an unquoted marker becomes a Polars null, while a
-  quoted marker stays text. Data sections can share a column definition.
-
-## Writing
-
-`write_las_to_stream` takes a populated `lasio.LASFile` and returns a text
-stream (`io.StringIO`). Supply nonempty curves of equal length and a finite
-`null_value` matching the well `NULL` header. The writer uses this marker for
-`None`, empty strings and numeric NaNs.
-
-Each call writes one unwrapped data set: LAS 3.0 Log by default, LAS 3.0 Core
-with `dataset_type="core"`, or LAS 2.0 Log with `version="2.0"`. LAS 2 emits
-space-separated decimal numbers, never exponent notation. LAS 3 uses the
-`LASFile`'s `DLM` (normally `SPACE`). Use that same delimiter in parameter
-lists and associations; the writer does not convert them.
-
-The writer raises `ValueError` for violations of these output rules:
-
-- Header mnemonics must be nonempty, cannot start with `#` or `~`, and cannot
-  contain whitespace, `.` or `:`. Units cannot contain whitespace or `:`, and
-  description text cannot contain `:`. Colons in LAS 3 time formats such as
-  `{hh:mm}` are allowed. Header fields cannot contain line breaks.
-- In LAS 3, mnemonics, units, the description text before any `{format}` or
-  `| association`, and unquoted values also cannot contain `{`, `}` or `|`. Well
-  values and text parameters are quoted when needed; version values, curve
-  values and numeric parameters must already use the intended delimiters.
-  The writer rejects ambiguous quotes, for example a unit of `in"` followed
-  by a quoted value of `"A|B"`: the `|` would be read as an association.
-- LAS 2 output must be printable ASCII. The index curve must be `DEPT`, `DEPTH`,
-  `TIME` or `INDEX`, and a depth index must be in `M`, `F` or `FT`. When `STEP`
-  is nonzero, `STRT` and `STOP` must be whole multiples of it. The first
-  non-space character of a `~Other` line cannot be `~`.
-
-### Example: write and read back a log
+Write a log, read it back, and replace the `NULL` marker with Polars nulls:
 
 ```pycon
 >>> import lasio
+>>> import polars as pl
 >>> from team_hermes.las import read_las, write_las_to_stream
 >>> las = lasio.LASFile()
 >>> las.well["NULL"].value = -9999
@@ -89,41 +37,102 @@ The writer raises `ValueError` for violations of these output rules:
 [(100.0, 0.1), (100.5, -9999.0)]
 >>> metadata[0]["curves"]["PHIT"]["unit"]
 'v/v'
+>>> null = float(metadata[0]["headers"]["well"]["NULL"]["value"])
+>>> frames[0].with_columns(pl.all().replace(null, None)).rows()
+[(100.0, 0.1), (100.5, None)]
 
 ```
 
-## Limitations
+## Reading
 
-- Neither reading nor writing certifies LAS conformance. In particular, check
-  the log index before using it for joins: the LAS 3 reader accepts missing
-  and non-monotonic index values. An empty comma- or tab-delimited numeric
-  index field becomes the `NULL` marker, not a Polars null.
-- Reading returns tables and metadata, not a document you can write back
-  unchanged. LAS 3 results follow file order but do not explicitly identify
-  the data section or its associated definition by name. Each result includes
-  only headers seen so far. Parameter sections after the last data section
-  are not returned.
-- LAS 3 array elements remain separate columns. Date and time values remain
-  text. The reader does not enforce field widths, date formats, or integer-only
-  values for `{I}`. Parameter lists and mnemonic associations remain strings.
-- When writing a log, the first curve must be numeric, finite, non-`NULL`
-  and strictly increasing or decreasing. The writer derives `STRT`, `STOP`
-  and `STEP` from the first curve, using `STEP=0` for irregular spacing or a
-  single row. For Core, a nonnumeric or missing first-column value makes
-  `STRT` and `STOP` equal to `NULL` and `STEP` zero.
-- The LAS 3 writer infers `{F}` or `{S}` for unformatted curves. It also
-  supports unsized integer and exponential formats, date/time text, and array
-  elements using these formats. It rejects fixed-width output declarations
-  such as `{F8.2}` on curves and header lines rather than rounding or claiming
-  to honor them. This is a writing limitation; the reader still accepts
-  fixed-width declarations.
-- LAS 3 cannot carry nonempty LAS 2 `~Other` content. The writer rejects
-  multiline data strings and cannot escape embedded double quotes in text
-  that also contains the selected delimiter.
+`read_las(raw, file_path)` takes the file contents as bytes and returns
+`(frames, metadata)`: one DataFrame per data section, with its metadata at the
+same position. `file_path` is only recorded, not opened. Errors raise
+`LasParseError`, a subclass of `ValueError`.
+
+Each metadata entry has `curves` (column definitions keyed by mnemonic) and
+`headers`: `version`, `well`, `file` (the path you passed), and other header
+sections keyed by the first word of their title, such as `Parameter`. Each item
+is a dict of strings: `mnemonic`, `unit`, `value`, `description`, and in LAS 3
+`format` and `association` when present. A repeated mnemonic gets a key such as
+`BS:1`; columns are named by these keys. LAS 2 `~Other` (under `other`) and
+custom sections are plain text.
+
+- LAS 2 columns are `Float64`. In LAS 3, a numeric column is `Int64` when every
+  value is written as an integer that fits in 64 bits, even under `{F}`;
+  otherwise it is `Float64`, which is exact only up to 2^53. Use `{S}` for large
+  identifiers.
+- Numeric columns keep the `NULL` marker. In LAS 3 text columns (`{S}`,
+  date/time, or non-numeric data without a format), empty fields and unquoted
+  markers become nulls.
+- LAS 3 array elements stay separate columns, such as `NMR[1]`.
+
+**LAS 2** (also used for `VERS` 1.2): data is whitespace-separated numbers, and
+`DLM` is ignored. With `WRAP=YES`, samples are split by curve count, not by line.
+
+**LAS 3**: `WRAP` must be `NO`, and `DLM` is `SPACE` (the default), `COMMA` or
+`TAB`. Quotes protect delimiters, and empty `COMMA`/`TAB` fields mean `NULL`.
+A data section uses the definition named after `|` in its title (`~Curve` for a
+bare `~ASCII`), so data sections can share one. Each metadata entry holds only
+the headers before its data section and does not name that section.
+
+The reader parses rather than validates. It requires `~Version` first; LAS 2
+also needs `~Well`, `~Curve` and one `~ASCII` section, and each LAS 3 data
+section needs `~Well` and its definition before it. It does not check other
+section order, required header lines, header-line associations, array numbering,
+field widths, date formats, or the index (mnemonic, unit, missing values, order,
+`STRT`/`STOP`/`STEP`), so check the index before joining on it. It accepts
+UTF-8, Windows-1252 and Latin-1, and skips blank and comment lines anywhere in
+data, where the specs are stricter.
+
+## Writing
+
+`write_las_to_stream(las, *, null_value, dataset_type="log", version="3.0")`
+writes one unwrapped data set from a `LASFile` to an `io.StringIO`, without
+modifying the input.
+
+| Arguments             | Output                                                            |
+| --------------------- | ----------------------------------------------------------------- |
+| defaults              | LAS 3.0 Log: `~Parameter`, `~Curve`, `~ASCII`                     |
+| `dataset_type="core"` | LAS 3.0 Core: `~Core_Parameter`, `~Core_Definition`, `~Core_Data` |
+| `version="2.0"`       | LAS 2.0 Log                                                       |
+
+- `null_value` must be finite and equal the well `NULL`. It is written for
+  `None`, empty strings and NaN.
+- Curves must be nonempty and equally long. A log's first curve is its index
+  and must be numeric, finite, not `NULL`, and strictly increasing or decreasing.
+- `STRT`, `STOP` and `STEP` come from the first curve, with `STEP=0` for
+  irregular spacing. A Core table whose first column has text or `NULL` values
+  gets `NULL` for `STRT` and `STOP`.
+- LAS 2 uses CRLF line endings and LAS 3 uses LF; save with `newline=""` to keep
+  them. LAS 2 numbers use plain decimal notation, as the spec allows no exponents.
+- LAS 3 uses the `LASFile`'s `DLM` (lasio defaults to `SPACE`). Unformatted
+  curves get `{F}`, or `{S}` if they contain text. Text data is quoted, and
+  header text when needed. Other header values, such as numeric lists, are
+  written as given, so separate list items with the `DLM` character.
+- LAS 3 adds empty `LATI`, `LONG` and `GDAT` lines when missing (unless `X`,
+  `Y`, `GDAT` and `HZCS` are set), and the lines required when `CTRY` is `ca` or
+  `us`.
+
+The writer raises `ValueError` for invalid or ambiguous output, for example for:
+
+- header fields that would break the line layout: whitespace, `.` or `:` in a
+  mnemonic; whitespace or `:` in a unit; `:` in a description; or line breaks.
+  LAS 3 also rejects `{`, `}` and `|` in these fields.
+- LAS 2 rule violations: non-printable-ASCII output, an index not named `DEPT`,
+  `DEPTH`, `TIME` or `INDEX`, a depth unit other than `M`, `F` or `FT`, or
+  `STRT`/`STOP` that are not whole multiples of a nonzero `STEP`.
+- fixed-width formats such as `{F8.2}`. Use `{F}`, `{I}`, `{E}`, `{S}`, a
+  date/time format, or an array of these.
+- `~Other` content in LAS 3, Core with `version="2.0"`, or multiline text.
+
+Known gaps: LAS 3 forbids `:`, `{`, `}` and `|` in parameter values, but the
+writer quotes some of these and allows `:`, so avoid them. Text containing
+double quotes may be rejected or lose its quotes.
 
 ## Development
 
-Run the LAS tests, including the example above, from the repository root:
+Run the LAS tests, including the quick start above, from the repository root:
 
 ```shell
 mise run python:test:las

@@ -1,4 +1,4 @@
-"""LAS format handling independent of WellCoreDB's domain models."""
+"""Read and write LAS 2.0 and 3.0 well-log files."""
 
 from .errors import LasParseError
 from .reader import read_las
