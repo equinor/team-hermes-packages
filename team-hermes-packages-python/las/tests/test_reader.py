@@ -41,7 +41,7 @@ def test_read_las_does_not_use_unrelated_definitions(definition: str) -> None:
     content = _las3_file("DEPT.M : depth", "100").replace(b"~Core_Data | Core_Definition", b"~Log_Data")
     content = content.replace(b"~Core_Definition", f"~{definition}".encode())
 
-    with pytest.raises(LasParseError, match="0 columns declared but 1 values"):
+    with pytest.raises(LasParseError, match="No curve definitions for ~Log_Data"):
         read_las(content, "missing-definition.las")
 
 
@@ -138,9 +138,7 @@ def test_missing_delimited_values_use_null_sentinel_without_changing_quoted_text
     [
         ("AF;0ms;10ft", [1.25, 2.5], [1.25, 2.5]),
         ("A;0ms", [1.25, 2.5], [1.25, 2.5]),
-        ("AF8.2;0ms", [1.25, 2.5], [1.25, 2.5]),
-        ("AI5;0ms", [1, 2], [1, 2]),
-        ("AE0.00E+00;0ms", [1.25, 2.5], [1.25, 2.5]),
+        ("AI;0ms", [1, 2], [1, 2]),
         ("AS;0ms", ["001", "002"], ["001", "002"]),
         ("Ahh;0ms", ["01", "02"], ["01", "02"]),
     ],
@@ -215,15 +213,15 @@ def test_writer_quotes_scalar_parameter_text_and_preserves_numeric_intervals(del
     }
 
     assert parameters == {
-        "CONTR": '"DRILLING CO"',
-        "RIG": '"BIG RIG"',
+        "CONTR": '"DRILLING CO"' if delimiter == "SPACE" else "DRILLING CO",
+        "RIG": '"BIG RIG"' if delimiter == "SPACE" else "BIG RIG",
         "NOTE": f'"fine{separator}sand"',
         "BRACES": '"A{B}"',
         "PIPE": '"A|B"',
         "COMPANY": f'"ACME{separator}Inc"',
         "PADDED": '" ACME "',
-        "RUN_DEPTH": "100.0 200.0",
-        "COUNTS": "1 2",
+        "RUN_DEPTH": f"100.0{separator}200.0",
+        "COUNTS": f"1{separator}2",
     }
     _, metadata = read_las(content.encode(), "parameters.las")
     parameter_headers = metadata[0]["headers"].get("Core_Parameter")
@@ -271,16 +269,9 @@ ROCK. : description
     assert data[0].row(0) == expected
 
 
-@pytest.mark.parametrize(("delimiter", "separator"), [("SPACE", " "), ("COMMA", ","), ("TAB", "\t")])
-def test_read_las_rejects_doubled_double_quotes_in_quoted_values(delimiter: str, separator: str) -> None:
-    content = _las3_file(
-        "DEPTH.M : depth {F}\nROCK. : description {S}",
-        f'100{separator}"fine{separator}""sand"',
-        delimiter,
-    )
-
-    with pytest.raises(LasParseError, match="cannot contain doubled double quotes"):
-        read_las(content, "quotes.las")
+def test_tab_only_row_contains_missing_values() -> None:
+    data, _ = read_las(_las3_file("A. : sample {S}\nB. : reading {F}", "\t", "TAB"), "empty-fields.las")
+    assert data[0].row(0) == (None, -9999)
 
 
 def test_read_las_rejects_malformed_row_shape() -> None:
@@ -353,7 +344,7 @@ def test_single_string_column_can_contain_only_missing_values() -> None:
     assert data[0].rows() == [(None,)]
 
 
-def test_inferred_string_column_nulls_are_cleared_across_parse_batches() -> None:
+def test_inferred_string_column_uses_the_entire_section() -> None:
     rows = "\n".join(["-9999", *["1"] * 999, "sand"])
 
     data, _ = read_las(_las3_file("REMARKS. : remarks", rows), "inferred-string-null.las")
@@ -462,52 +453,19 @@ Free-form metadata
     }
 
 
-@pytest.mark.parametrize(("delimiter", "separator"), [("COMMA", ","), ("tab", "\t")])
-@pytest.mark.parametrize("wrap", ["NO", "YES"])
-def test_read_las2_honors_declared_delimiter(delimiter: str, separator: str, wrap: str) -> None:
-    rows = (
-        "100.0\n5.0\n101.0\n-999.25\n102.0\n10.0"
-        if wrap == "YES"
-        else f"100.0{separator}5.0\n101.0{separator}\n102.0{separator}10.0"
-    )
-    content = f"""~V
-VERS. 2.0 : version
-WRAP. {wrap} : wrap
-DLM. {delimiter} : delimiter
-~W
-WELL. TEST : well
-STRT.M 100 : start
-STOP.M 102 : stop
-STEP.M 1 : step
-NULL. -999.25 : null
-~C
-DEPT.M : depth
-GR.API : gamma
-~A
-{rows}
-"""
-
-    data, metadata = read_las(content.encode(), "delimited.las")
-
-    assert data[0].rows() == [(100.0, 5.0), (101.0, -999.25), (102.0, 10.0)]
-    assert metadata[0]["headers"]["version"]["DLM"]["value"] == delimiter
-    assert metadata[0]["headers"]["version"]["WRAP"]["value"] == wrap
-
-
 @pytest.mark.parametrize(
-    ("delimiter", "rows", "count"),
+    ("rows", "count"),
     [
-        ("SPACE", "100 1\n2 101 3 4", 2),
-        ("SPACE", "100 1 2 101\n3 4", 4),
-        ("TAB", "100 1 2", 1),
-        ("COMMA", "100,1,2,3", 4),
+        ("100 1\n2 101 3 4", 2),
+        ("100 1 2 101\n3 4", 4),
+        ("100,1,2", 1),
     ],
 )
-def test_read_las2_rejects_mismatched_unwrapped_row_lengths(delimiter: str, rows: str, count: int) -> None:
+def test_read_las2_rejects_mismatched_unwrapped_row_lengths(rows: str, count: int) -> None:
     content = f"""~Version
 VERS. 2.0 : version
 WRAP. NO : wrap
-DLM. {delimiter} : delimiter
+DLM. COMMA : ignored in LAS 2
 ~Well
 WELL. TEST : well
 STRT.M 100 : start
@@ -524,55 +482,6 @@ B. : second
 
     with pytest.raises(LasParseError, match=f"LAS 2 WRAP=NO data row 1 has {count} values; expected 3"):
         read_las(content.encode(), "mismatched-rows.las")
-
-
-@pytest.mark.parametrize("wrap", ["NO", "YES"])
-@pytest.mark.parametrize(
-    ("delimiter", "row"),
-    [
-        ("SPACE", "100 9007199254740992"),
-        ("SPACE", "100\t9007199254740993"),
-        ("COMMA", "100,9007199254740992"),
-        ("TAB", "100\t9007199254740993"),
-    ],
-)
-def test_read_las2_rejects_integer_values_at_float64_precision_limit(wrap: str, delimiter: str, row: str) -> None:
-    if wrap == "YES":
-        separator = {"SPACE": " ", "COMMA": ",", "TAB": "\t"}[delimiter]
-        row = "\n".join(row.split(separator)) if separator != " " else "\n".join(row.split())
-    content = f"""~V
-VERS. 2.0 : version
-WRAP. {wrap} : wrap
-DLM. {delimiter} : delimiter
-~W
-WELL. TEST : well
-STRT.M 100 : start
-STOP.M 100 : stop
-STEP.M 0 : step
-NULL. -9999 : null
-~C
-DEPT.M : depth
-GR.API : gamma
-~A
-{row}
-"""
-
-    with pytest.raises(LasParseError, match="reaches the safe float64 integer limit"):
-        read_las(content.encode(), "large-integer.las")
-
-
-@pytest.mark.parametrize("value", ["9007199254740992", "-9007199254740993"])
-def test_read_las3_rejects_integer_values_at_float64_precision_limit(value: str) -> None:
-    content = _las3_file("VALUE. : value {F}", value)
-
-    with pytest.raises(LasParseError, match="safe float64 integer limit"):
-        read_las(content, "large-integer.las")
-
-
-def test_read_las3_preserves_integer_just_below_float64_precision_limit() -> None:
-    data, _ = read_las(_las3_file("VALUE. : value {F}", "9007199254740991"), "safe-integer.las")
-
-    assert data[0].rows() == [(9007199254740991,)]
 
 
 @pytest.mark.parametrize(
@@ -633,118 +542,26 @@ DEPT.M : depth
         read_las(content, "example.las")
 
 
-@pytest.mark.parametrize(
-    ("section_headers", "match"),
-    [
-        (
-            "~WELL\nWELL. TEST : well\n~V\nVERS. 2.0 : version\nWRAP. NO : wrap\n~C\nDEPT.M : depth\n~A\n100\n",
-            "first LAS 2 section must be ~V",
-        ),
-        (
-            "~V\nVERS. 2.0 : version\nWRAP. NO : wrap\n"
-            "~W\nWELL. TEST : well\n~W\nWELL. TEST : duplicate\n"
-            "~C\nDEPT.M : depth\n~A\n100\n",
-            "Duplicate ~W section",
-        ),
-        (
-            "~V\nVERS. 2.0 : version\nWRAP. NO : wrap\n"
-            "~W\nWELL. TEST : well\n~C\nDEPT.M : depth\n"
-            "~A\n100\n~O\nlate section\n",
-            "~A must be the last section",
-        ),
-    ],
-)
-def test_read_las2_rejects_invalid_section_structure(section_headers: str, match: str) -> None:
-    with pytest.raises(LasParseError, match=match):
-        read_las(section_headers.encode(), "invalid-sections.las")
-
-
-def test_read_las2_requires_wrap_header() -> None:
-    content = b"""~V
-VERS. 2.0 : version
+@pytest.mark.parametrize("version", ["1.2", "2.0"])
+def test_legacy_log_reads_samples_without_certifying_the_index(version: str) -> None:
+    content = f"""~V
+VERS. {version} : version
 ~W
-WELL. TEST : well
-STRT.M 100 : start
-STOP.M 100 : stop
-STEP.M 0 : step
+WELL. FIELD:WEST : well
+STOP.M 110 : stale stop
 ~C
-DEPT.M : depth
-~A
-100
-"""
-
-    with pytest.raises(LasParseError, match="missing required WRAP"):
-        read_las(content, "missing-wrap.las")
-
-
-def test_read_las2_requires_valid_index_curve_mnemonic() -> None:
-    content = b"""~V
-VERS. 2.0 : version
-WRAP. NO : wrap
-~W
-WELL. TEST : well
-STRT.M 100 : start
-STOP.M 100 : stop
-STEP.M 0 : step
-~C
+MD.M : measured depth
 GR.API : gamma
-DEPT.M : depth
 ~A
 100 5
+
+# acquisition resumed
+101.5   4.2
 """
-
-    with pytest.raises(LasParseError, match="first curve must be DEPT, DEPTH, TIME, or INDEX"):
-        read_las(content, "invalid-index.las")
-
-
-def test_read_las2_rejects_header_lines_missing_required_delimiters() -> None:
-    content = b"""~V
-VERS. 2.0 : version
-WRAP. NO : wrap
-~W
-WELL. TEST : well
-STRT.M 100 : start
-STOP.M 100 : stop
-STEP.M 0 : step
-NULL. -9999 : null
-~C
-DEPT.M depth
-~A
-100
-"""
-
-    with pytest.raises(LasParseError, match="Invalid LAS 2 header delimiters"):
-        read_las(content, "invalid-header-delimiters.las")
-
-
-@pytest.mark.parametrize(
-    ("start", "stop", "step", "rows", "match"),
-    [
-        ("99", "101", "1", "100 5\n101 10", "STRT must equal the first index value"),
-        ("100", "102", "1", "100 5\n101 10", "STOP must equal the last index value"),
-        ("100", "102", "1", "100 5\n102 10", "index difference in row 2 does not match STEP"),
-        ("100.5", "101", "1", "100.5 5\n101 10", "divided by STEP must be whole numbers"),
-    ],
-)
-def test_read_las2_validates_well_index_metadata(start: str, stop: str, step: str, rows: str, match: str) -> None:
-    content = f"""~V
-VERS. 2.0 : version
-WRAP. NO : wrap
-~W
-WELL. TEST : well
-STRT.M {start} : start
-STOP.M {stop} : stop
-STEP.M {step} : step
-NULL. -9999 : null
-~C
-DEPT.M : depth
-GR.API : gamma
-~A
-{rows}
-"""
-
-    with pytest.raises(LasParseError, match=match):
-        read_las(content.encode(), "invalid-index-metadata.las")
+    frames, meta = read_las(content.encode(), "legacy.las")
+    assert frames[0].rows() == [(100.0, 5.0), (101.5, 4.2)]
+    assert meta[0]["headers"]["well"]["WELL"]["value"] == "FIELD:WEST"
+    assert meta[0]["headers"]["well"]["STOP"]["value"] == "110"
 
 
 def test_read_las2_allows_irregular_index_when_step_is_zero() -> None:
@@ -771,29 +588,8 @@ GR.API : gamma
     assert data[0]["DEPT"].to_list() == [100, 101, 103]
 
 
-def test_read_las2_rejects_embedded_blank_data_lines() -> None:
-    content = b"""~V
-VERS. 2.0 : version
-WRAP. NO : wrap
-~W
-WELL. TEST : well
-STRT.M 100 : start
-STOP.M 100 : stop
-STEP.M 0 : step
-NULL. -9999 : null
-~C
-DEPT.M : depth
-~A
-100
-
-"""
-
-    with pytest.raises(LasParseError, match="Blank lines are not allowed in the LAS 2 data section"):
-        read_las(content, "blank-data-line.las")
-
-
-@pytest.mark.parametrize("value", ["sand", "1e3", "NaN"])
-def test_read_las2_rejects_non_decimal_numeric_data(value: str) -> None:
+@pytest.mark.parametrize("value", ["sand", '"10"'])
+def test_read_las2_rejects_non_numeric_data(value: str) -> None:
     content = f"""~V
 VERS. 2.0 : version
 WRAP. NO : wrap
@@ -809,34 +605,8 @@ DEPT.M : depth
 {value}
 """
 
-    with pytest.raises(LasParseError, match="LAS 2 data value must be a decimal or integer"):
+    with pytest.raises(LasParseError, match="Invalid LAS 2 number"):
         read_las(content.encode(), "invalid-number.las")
-
-
-def test_read_las2_requires_wrapped_index_values_on_their_own_line() -> None:
-    content = b"""~V
-VERS. 2.0 : version
-WRAP. YES : wrap
-~W
-WELL. TEST : well
-~C
-DEPT.M : depth
-GR.API : gamma
-~A
-100 5 101 10
-"""
-
-    with pytest.raises(LasParseError, match="Wrapped LAS 2 index values must each be on their own line"):
-        read_las(content, "invalid-wrapped-index.las")
-
-
-def test_read_las2_enforces_wrapped_data_line_limit() -> None:
-    content = (
-        "~V\nVERS. 2.0 : version\nWRAP. YES : wrap\n~W\nWELL. TEST : well\n~C\nDEPT.M : depth\n~A\n" + "1" * 79 + "\n2"
-    )
-
-    with pytest.raises(LasParseError, match="Wrapped LAS 2 data lines must not exceed 80 characters"):
-        read_las(content.encode(), "long-wrapped-line.las")
 
 
 def test_read_las2_rejects_incomplete_wrapped_data() -> None:
@@ -851,7 +621,7 @@ GR.API : gamma
 ~A
 100
 """
-    with pytest.raises(LasParseError, match="Wrapped LAS 2 data"):
+    with pytest.raises(LasParseError, match="WRAP=YES data row 1 has 1 values; expected 2"):
         read_las(content, "example.las")
 
 
@@ -924,17 +694,11 @@ def test_read_las_preserves_duplicate_curves_and_supports_case_insensitive_heade
     [
         ("broken", "SPACE", "Invalid LAS version: 'broken'"),
         ("4.0", "SPACE", "Unsupported LAS version: '4.0'"),
-        ("2.0", "SEMICOLON", "Unsupported LAS delimiter: 'SEMICOLON'"),
         ("3.0", "SEMICOLON", "Unsupported LAS delimiter: 'SEMICOLON'"),
     ],
 )
 def test_read_las_rejects_invalid_version_or_delimiter(version: str, delimiter: str, message: str) -> None:
     content = _las3_file("DEPTH.M : depth {F}", "100", delimiter).replace(b"vers. 3.0", f"vers. {version}".encode())
-    if version == "2.0":
-        content = content.replace(b"~Core_Definition\n", b"~Curve\n").replace(
-            b"~Core_Data | Core_Definition\n", b"~ASCII\n"
-        )
-
     with pytest.raises(LasParseError, match=message):
         read_las(content, "invalid-version-section.las")
 

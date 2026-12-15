@@ -25,14 +25,3 @@ class LasMetaHeaders(TypedDict):
 class LasSectionMeta(TypedDict):
     curves: LasHeaderSection
     headers: LasMetaHeaders
-
-
-LasSections = dict[str, LasHeaderSection]
-
-
-class LasVersionSection(TypedDict, total=False):
-    version: LasHeaderSection
-
-
-class LasWellSection(TypedDict, total=False):
-    well: LasHeaderSection
