@@ -1,5 +1,20 @@
 # Changelog
 
+## [1.2.0](https://github.com/equinor/team-hermes-packages/compare/team-hermes-react-omnia-map-v1.1.1...team-hermes-react-omnia-map-v1.2.0) (2026-12-17)
+
+
+### Features
+
+* **react-omnia-map:** add freehand area selection and map toolbar ([eea2b88](https://github.com/equinor/team-hermes-packages/commit/eea2b881e66fe46e919caa37c543752c6304c671))
+
+
+### Bug Fixes
+
+* **react-omnia-map:** address follow-up review comments ([cd9af7f](https://github.com/equinor/team-hermes-packages/commit/cd9af7fe9b8805ab5d10afd5de77ba3679d5d70c))
+* **react-omnia-map:** address selection review feedback ([e2fabad](https://github.com/equinor/team-hermes-packages/commit/e2fabad5a6101437a4dd0aafd7b9e7509cfcab42))
+* **react-omnia-map:** refine selection refresh handling ([dadb66b](https://github.com/equinor/team-hermes-packages/commit/dadb66b2fe1a95d198f595302c9f316ffe7315ad))
+* **react-omnia-map:** resolve latest review feedback ([2d94192](https://github.com/equinor/team-hermes-packages/commit/2d941923f1f492a6d83e3e0ec6c68f2688a0ff70))
+
 ## [1.1.1](https://github.com/equinor/team-hermes-packages/compare/team-hermes-react-omnia-map-v1.1.0...team-hermes-react-omnia-map-v1.1.1) (2026-11-26)
 
 

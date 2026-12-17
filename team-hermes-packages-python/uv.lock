@@ -852,7 +852,7 @@ source = { editable = "authorization" }
 
 [[package]]
 name = "team-hermes-core"
-version = "2.0.0"
+version = "3.0.0"
 source = { editable = "core" }
 
 [[package]]
@@ -886,7 +886,7 @@ dev = [
 
 [[package]]
 name = "team-hermes-fastapi-error-handling"
-version = "2.0.0"
+version = "3.0.0"
 source = { editable = "fastapi-error-handling" }
 dependencies = [
     { name = "fastapi" },
