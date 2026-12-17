@@ -10,7 +10,7 @@ description = "Limited LAS 2.0/3.0 reader and writer helpers for Team Hermes pro
 readme = "README.md"
 license-files = ["LICENSE"]
 requires-python = ">=3.12"
-dependencies = ["lasio>=0.32", "polars>=1.42,<2"]
+dependencies = ["polars>=2,<3"]
 classifiers = [
   "Intended Audience :: Developers",
   "Programming Language :: Python :: 3",
@@ -25,6 +25,9 @@ classifiers = [
 [project.urls]
 Repository = "https://github.com/equinor/team-hermes-packages"
 Issues = "https://github.com/equinor/team-hermes-packages/issues"
+
+[dependency-groups]
+dev = ["lasio>=0.32"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/team_hermes"]
