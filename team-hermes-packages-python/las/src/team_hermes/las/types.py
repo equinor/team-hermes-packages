@@ -10,7 +10,7 @@ class LasHeaderItem(TypedDict):
     association: NotRequired[str]
 
 
-LasHeaderSection = dict[str, LasHeaderItem]
+type LasHeaderSection = dict[str, LasHeaderItem]
 
 
 class LasMetaHeaders(TypedDict):
