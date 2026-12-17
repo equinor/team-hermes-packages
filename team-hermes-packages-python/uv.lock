@@ -964,15 +964,19 @@ name = "team-hermes-las"
 version = "0.2.0"
 source = { editable = "las" }
 dependencies = [
-    { name = "lasio" },
     { name = "polars" },
 ]
 
-[package.metadata]
-requires-dist = [
-    { name = "lasio", specifier = ">=0.32" },
-    { name = "polars", specifier = ">=1.42,<2" },
+[package.dev-dependencies]
+dev = [
+    { name = "lasio" },
 ]
+
+[package.metadata]
+requires-dist = [{ name = "polars", specifier = ">=1.42,<2" }]
+
+[package.metadata.requires-dev]
+dev = [{ name = "lasio", specifier = ">=0.32" }]
 
 [[package]]
 name = "team-hermes-odata-query"

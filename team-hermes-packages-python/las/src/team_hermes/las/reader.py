@@ -7,17 +7,26 @@ import polars as pl
 
 from .constants import DELIMITERS
 from .errors import LasParseError
-from .headers import split_header_fields, value_format
-from .types import LasHeaderItem, LasHeaderSection, LasMetaHeaders, LasSectionMeta
+from .headers import split_header_fields, strftime_format, value_format
+from .types import LasHeaderItem, LasHeaderSection, LasMetaHeaders, LasSection
 
 
 def find_header_item(section: LasHeaderSection, mnemonic: str) -> LasHeaderItem | None:
+    """Find a header item by its key, such as a mnemonic or column name, ignoring case."""
     return next((item for name, item in section.items() if name.casefold() == mnemonic.casefold()), None)
 
 
 def _value(section: LasHeaderSection, mnemonic: str, default: str) -> str:
     item = find_header_item(section, mnemonic)
     return item["value"] if item else default
+
+
+def _null(well: LasHeaderSection) -> float:
+    value = _value(well, "NULL", "-9999")
+    try:
+        return float(value)
+    except ValueError:
+        raise LasParseError(f"Invalid LAS NULL value: {value!r}") from None
 
 
 def _decode(raw: bytes) -> str:
@@ -83,24 +92,25 @@ def _headers(lines: list[str], *, las3: bool) -> LasHeaderSection:
     return items
 
 
-def _las2_frame(lines: list[str], curves: LasHeaderSection, wrap: str) -> pl.DataFrame:
+def _las2_frame(lines: list[str], curves: LasHeaderSection, wrap: str, null: float) -> pl.DataFrame:
     if wrap not in ("YES", "NO"):
         raise LasParseError(f"Unsupported LAS 2 WRAP value: {wrap!r}")
     physical = (line.split() for line in _content_lines(lines))
     width = len(curves)
     rows = batched(chain.from_iterable(physical), width) if wrap == "YES" else physical
-    columns: list[list[float]] = [[] for _ in curves]
+    columns: list[list[float | None]] = [[] for _ in curves]
     for n, row in enumerate(rows, 1):
         if len(row) != width:
             raise LasParseError(f"LAS 2 WRAP={wrap} data row {n} has {len(row)} values; expected {width}.")
         for column, token in zip(columns, row, strict=True):
             try:
-                column.append(float(token))
+                number = float(token)
             except ValueError:
                 raise LasParseError(f"Invalid LAS 2 number {token!r} in data row {n}.") from None
+            column.append(None if number == null else number)
     if not columns[0]:
         raise LasParseError("LAS file contains no data.")
-    return pl.DataFrame(dict(zip(curves, columns, strict=True)))
+    return pl.DataFrame(dict(zip(curves, columns, strict=True)), schema=dict.fromkeys(curves, pl.Float64))
 
 
 def _las3_fields(line: str, separator: str, field_pattern: re.Pattern[str]) -> list[str]:
@@ -119,31 +129,37 @@ def _las3_fields(line: str, separator: str, field_pattern: re.Pattern[str]) -> l
     return fields
 
 
-def _las3_column(name: str, curve: LasHeaderItem, fields: list[str], null: str) -> pl.Series:
-    fmt = value_format(curve.get("format", "")).upper()
-    numeric = fmt.startswith(("F", "E", "I"))
-    if numeric or not fmt:
-        values = pl.Series(name, [_unquote(field).strip() if field else null for field in fields], dtype=pl.String)
+def _las3_column(name: str, curve: LasHeaderItem, fields: list[str], null: float) -> pl.Series:
+    raw = pl.Series(name, fields, dtype=pl.String)
+    # Empty fields and unquoted NULL markers are missing; a quoted "-9999" is text.
+    missing = (raw == "") | (raw.cast(pl.Float64, strict=False) == null).fill_null(False)
+    text = raw.str.replace(r'^"(.*)"$', "$1").set(missing, None)
+    fmt = value_format(curve.get("format", ""))
+    kind = fmt[:1].upper()
+    pattern = strftime_format(fmt)
+    if pattern and any(letter in fmt for letter in "DMY"):
+        dtype = pl.Datetime if any(letter in fmt for letter in "hms") else pl.Date
+        values = text.str.strptime(dtype, pattern, strict=False)
+    elif kind in ("F", "E", "I"):
+        values = text.cast(pl.Int64 if kind == "I" else pl.Float64, strict=False)
+    elif fmt:
+        # String, time-only and other formats stay text.
+        return text
+    else:
         for dtype in (pl.Int64, pl.Float64):
-            numbers = values.cast(dtype, strict=False)
-            if not numbers.has_nulls():
+            numbers = text.cast(dtype, strict=False)
+            if numbers.null_count() == text.null_count():
                 return numbers
-        if numeric:
-            raise LasParseError(f"Invalid numeric data in LAS column {name!r} (format {fmt}).")
-    try:
-        sentinel = float(null)
-    except ValueError:
-        raise LasParseError(f"Invalid LAS NULL value: {null!r}") from None
-    # Only unquoted numeric tokens can be missing-value markers in a text column.
-    numeric_tokens = pl.Series(fields, dtype=pl.String).cast(pl.Float64, strict=False)
-    text = [
-        None if not token or number == sentinel else _unquote(token)
-        for token, number in zip(fields, numeric_tokens, strict=True)
-    ]
-    return pl.Series(name, text, dtype=pl.String)
+        return text
+    invalid = text.filter(values.is_null() & text.is_not_null())
+    if len(invalid):
+        raise LasParseError(
+            f"Invalid value {invalid[0]!r} for format {{{curve.get('format')}}} in LAS column {name!r}."
+        )
+    return values
 
 
-def _las3_frame(lines: list[str], curves: LasHeaderSection, separator: str, null: str) -> pl.DataFrame:
+def _las3_frame(lines: list[str], curves: LasHeaderSection, separator: str, null: float) -> pl.DataFrame:
     # Each match consumes one field and its delimiter, including an empty final field for COMMA/TAB.
     pattern = (
         re.compile(r'("[^"]*"|[^\s"]\S*)\s+')
@@ -172,20 +188,19 @@ def _las3_frame(lines: list[str], curves: LasHeaderSection, separator: str, null
     )
 
 
-def _metadata(
+def _section(
+    data: pl.DataFrame,
     path: str,
     version: LasHeaderSection,
     well: LasHeaderSection,
     curves: LasHeaderSection,
     extra: dict[str, LasHeaderSection | str],
-) -> LasSectionMeta:
+) -> LasSection:
     headers = dict(extra, file=path, content_type="", file_type="LAS", version=version, well=well)
-    return {"curves": curves, "headers": cast(LasMetaHeaders, headers)}
+    return {"data": data, "curves": curves, "headers": cast(LasMetaHeaders, headers)}
 
 
-def _read_las2(
-    sections: Iterator[tuple[str, list[str]]], version: LasHeaderSection, path: str
-) -> tuple[list[pl.DataFrame], list[LasSectionMeta]]:
+def _read_las2(sections: Iterator[tuple[str, list[str]]], version: LasHeaderSection, path: str) -> list[LasSection]:
     data: list[str] | None = None
     well: LasHeaderSection | None = None
     curves: LasHeaderSection = {}
@@ -210,21 +225,18 @@ def _read_las2(
                 extra[title.split()[0]] = "\n".join(lines)
     if data is None or well is None or not curves:
         raise LasParseError("LAS 2 file is missing a well, curve, or data section.")
-    frame = _las2_frame(data, curves, _value(version, "WRAP", "NO").upper())
-    return [frame], [_metadata(path, version, well, curves, extra)]
+    frame = _las2_frame(data, curves, _value(version, "WRAP", "NO").upper(), _null(well))
+    return [_section(frame, path, version, well, curves, extra)]
 
 
-def _read_las3(
-    sections: Iterator[tuple[str, list[str]]], version: LasHeaderSection, path: str
-) -> tuple[list[pl.DataFrame], list[LasSectionMeta]]:
+def _read_las3(sections: Iterator[tuple[str, list[str]]], version: LasHeaderSection, path: str) -> list[LasSection]:
     dlm = _value(version, "DLM", "SPACE").upper() or "SPACE"
     if dlm not in DELIMITERS:
         raise LasParseError(f"Unsupported LAS delimiter: {dlm!r}")
     if _value(version, "WRAP", "NO").upper() != "NO":
         raise LasParseError("LAS 3 only supports WRAP=NO.")
 
-    frames: list[pl.DataFrame] = []
-    metadata: list[LasSectionMeta] = []
+    result: list[LasSection] = []
     extra: dict[str, LasHeaderSection | str] = {}
     definitions: dict[str, LasHeaderSection] = {}
     well: LasHeaderSection | None = None
@@ -252,20 +264,20 @@ def _read_las3(
             curves = definitions.get(definition)
             if not curves:
                 raise LasParseError(f"No curve definitions for ~{name} (expected ~{definition}).")
-            frames.append(_las3_frame(lines, curves, DELIMITERS[dlm], _value(well, "NULL", "-9999")))
-            metadata.append(_metadata(path, version, well, curves, extra))
+            frame = _las3_frame(lines, curves, DELIMITERS[dlm], _null(well))
+            result.append(_section(frame, path, version, well, curves, extra))
         else:
             items = _headers(lines, las3=True)
             extra[name] = items
             if key in ("curve", "curve_information") or re.fullmatch(r".+_definition(?:\[\d+\])?", key):
                 definitions["curve" if key == "curve_information" else key] = items
-    if not frames:
+    if not result:
         raise LasParseError("LAS file contains no data sections.")
-    return frames, metadata
+    return result
 
 
-def read_las(raw: bytes, file_path: str) -> tuple[list[pl.DataFrame], list[LasSectionMeta]]:
-    """Read the data sections and their metadata, without certifying LAS conformance."""
+def read_las(raw: bytes, file_path: str = "") -> list[LasSection]:
+    """Read each data section with its metadata, without certifying LAS conformance."""
     sections = _sections(_decode(raw))
     title, lines = next(sections, ("", []))
     if not title.upper().startswith("V"):

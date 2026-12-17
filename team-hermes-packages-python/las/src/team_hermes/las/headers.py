@@ -3,6 +3,28 @@ import re
 from .errors import LasParseError
 
 _HEADER_FIELDS = re.compile(r'"(?:[^"]|"")*"|\{(?P<format>[^{}]*)\}|\|(?P<association>.*)')
+# LAS 3 date (upper case) and time (lower case) parts, longest first.
+_DATE_PARTS = {
+    "YYYY": "%Y",
+    "MMMM": "%B",
+    "MMM": "%b",
+    "MM": "%m",
+    "M": "%-m",
+    "DD": "%d",
+    "D": "%-d",
+    "hh": "%H",
+    "mm": "%M",
+    "ss": "%S",
+}
+_DATE_TOKENS = re.compile("|".join(_DATE_PARTS) + r"|[-/:. ]")
+
+
+def strftime_format(format_spec: str) -> str | None:
+    """Translate a LAS date/time format such as DD/MM/YYYY hh:mm, or return None for other formats."""
+    parts = _DATE_TOKENS.findall(format_spec)
+    if "".join(parts) != format_spec or not _DATE_PARTS.keys() & set(parts):
+        return None
+    return "".join(_DATE_PARTS.get(part, part) for part in parts)
 
 
 def value_format(format_spec: str) -> str:

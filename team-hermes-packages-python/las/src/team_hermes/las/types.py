@@ -1,5 +1,7 @@
 from typing import NotRequired, TypedDict
 
+import polars as pl
+
 
 class LasHeaderItem(TypedDict):
     mnemonic: str
@@ -22,6 +24,7 @@ class LasMetaHeaders(TypedDict):
     other: NotRequired[str]
 
 
-class LasSectionMeta(TypedDict):
+class LasSection(TypedDict):
+    data: pl.DataFrame
     curves: LasHeaderSection
     headers: LasMetaHeaders

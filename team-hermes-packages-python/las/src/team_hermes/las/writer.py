@@ -1,22 +1,67 @@
 import re
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass, replace
 from decimal import Decimal, InvalidOperation
 from io import StringIO
 from itertools import pairwise
 from numbers import Real
 from typing import Literal
 
-import lasio
+import polars as pl
 
 from .constants import DELIMITERS
-from .headers import split_header_fields, value_format
+from .errors import LasParseError, LasWriteError
+from .headers import split_header_fields, strftime_format, value_format
+
+type HeaderInput = Mapping[str, Mapping[str, object]]
+
+_INDEX_DESCRIPTIONS = {"STRT": "START DEPTH", "STOP": "STOP DEPTH", "STEP": "STEP", "NULL": "NULL VALUE"}
+# Standard ~Well lines, written with an empty value when missing.
+_WELL_DESCRIPTIONS = {
+    "COMP": "COMPANY",
+    "WELL": "WELL",
+    "FLD": "FIELD",
+    "LOC": "LOCATION",
+    "PROV": "PROVINCE",
+    "CNTY": "COUNTY",
+    "STAT": "STATE",
+    "CTRY": "COUNTRY",
+    "SRVC": "SERVICE COMPANY",
+    "DATE": "DATE",
+    "UWI": "UNIQUE WELL ID",
+    "API": "API NUMBER",
+}
+# Formats for date and time columns without one; DD/MM/YYYY is the LAS 3 default.
+_DATE_FORMATS: dict[type[pl.DataType], str] = {
+    pl.Date: "DD/MM/YYYY",
+    pl.Datetime: "DD/MM/YYYY hh:mm:ss",
+    pl.Time: "hh:mm:ss",
+}
+
+
+@dataclass(frozen=True)
+class _Item:
+    mnemonic: str
+    unit: str = ""
+    value: str = ""
+    description: str = ""
+    format: str = ""
+    association: str = ""
+
+
+def _items(section: HeaderInput | None) -> dict[str, _Item]:
+    """Read header items keyed by name, as the reader returns them; the mnemonic defaults to the key."""
+    return {
+        name: _Item(**{"mnemonic": name} | {key: "" if value is None else str(value) for key, value in item.items()})
+        for name, item in (section or {}).items()
+    }
 
 
 def _decimal(value: object) -> Decimal:
     try:
         return Decimal(str(value))
     except InvalidOperation:
-        raise ValueError(f"Invalid numeric LAS value: {value!r}") from None
+        raise LasWriteError(f"Invalid numeric LAS value: {value!r}") from None
 
 
 def _fixed(number: Decimal) -> str:
@@ -27,18 +72,18 @@ def _fixed(number: Decimal) -> str:
 def _index_headers(values: Iterable[object], *, log: bool, null: Decimal) -> dict[str, str]:
     try:
         index = [_decimal(value) for value in values]
-    except ValueError:
+    except LasWriteError:
         if log:
-            raise ValueError("LAS log index must be numeric.") from None
+            raise LasWriteError("LAS log index must be numeric.") from None
         # A core table may start with a sample name rather than a depth.
         index = []
     if not all(value.is_finite() and value != null for value in index):
         if log:
-            raise ValueError("LAS log index must contain finite, non-NULL values.")
+            raise LasWriteError("LAS log index must contain finite, non-NULL values.")
         index = []
     steps = [b - a for a, b in pairwise(index)]
     if log and steps and not (all(step > 0 for step in steps) or all(step < 0 for step in steps)):
-        raise ValueError("LAS log index must be continuously increasing or decreasing.")
+        raise LasWriteError("LAS log index must be continuously increasing or decreasing.")
     step = steps[0] if steps and all(s == steps[0] for s in steps) else Decimal(0)
     return {
         "STRT": _fixed(index[0] if index else null),
@@ -47,45 +92,44 @@ def _index_headers(values: Iterable[object], *, log: bool, null: Decimal) -> dic
     }
 
 
-def _check_las2_index(curve: lasio.CurveItem, headers: dict[str, str]) -> None:
-    mnemonic = str(curve.original_mnemonic)
+def _check_las2_index(curve: _Item, headers: dict[str, str]) -> None:
+    mnemonic = curve.mnemonic
     if mnemonic.upper() not in ("DEPT", "DEPTH", "TIME", "INDEX"):
-        raise ValueError(f"LAS 2 index curve must be DEPT, DEPTH, TIME, or INDEX, not {mnemonic!r}.")
-    if mnemonic.upper() in ("DEPT", "DEPTH") and str(curve.unit).upper() not in ("M", "F", "FT"):
-        raise ValueError(f"LAS 2 depth index unit must be M, F, or FT, not {curve.unit!r}.")
+        raise LasWriteError(f"LAS 2 index curve must be DEPT, DEPTH, TIME, or INDEX, not {mnemonic!r}.")
+    if mnemonic.upper() in ("DEPT", "DEPTH") and curve.unit.upper() not in ("M", "F", "FT"):
+        raise LasWriteError(f"LAS 2 depth index unit must be M, F, or FT, not {curve.unit!r}.")
     step = Decimal(headers["STEP"])
     if step and any(Decimal(headers[name]) % step for name in ("STRT", "STOP")):
-        raise ValueError(f"LAS 2 STRT and STOP must be whole multiples of STEP {headers['STEP']}.")
+        raise LasWriteError(f"LAS 2 STRT and STOP must be whole multiples of STEP {headers['STEP']}.")
 
 
 def _check_las2_characters(text: str) -> None:
     character = re.search(r"[^\x20-\x7e\r\n]", text)
     if character:
         line = text.count("\n", 0, character.start()) + 1
-        raise ValueError(f"LAS 2 allows only printable ASCII; line {line} contains {character[0]!r}.")
+        raise LasWriteError(f"LAS 2 allows only printable ASCII; line {line} contains {character[0]!r}.")
 
 
 def _single_line(text: str, label: str) -> str:
     if text and text.splitlines() != [text]:
-        raise ValueError(f"{label} cannot contain line breaks.")
+        raise LasWriteError(f"{label} cannot contain line breaks.")
     return text
 
 
-def _header_value(item: lasio.HeaderItem, separator: str, *, parameter: bool = False) -> str:
-    value = str(item.value) if item.value is not None else ""
+def _header_value(item: _Item, separator: str, *, parameter: bool = False) -> str:
+    value = item.value
     label = f"LAS {'parameter' if parameter else 'well header'} {item.mnemonic}"
     _single_line(value, label)
     if value.startswith('"') and value.endswith('"'):
         return value
     if '"' in value:
-        raise ValueError(f"{label} contains unsupported double quotes.")
+        raise LasWriteError(f"{label} contains unsupported double quotes.")
     if separator not in value and not any(c in value for c in "{}|") and value == value.strip():
         return value
     if parameter:
-        _, fmt, _ = split_header_fields(item.descr)
-        if value_format(fmt or "").upper().startswith(("F", "I", "E")):
+        if value_format(item.format).upper().startswith(("F", "I", "E")):
             return value
-        if not fmt:
+        if not item.format:
             # Unformatted numeric intervals are already delimited; scalar text needs quoting.
             parts = value.split() if separator == " " else value.split(separator)
             if parts and all(re.fullmatch(r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)", part.strip()) for part in parts):
@@ -95,64 +139,78 @@ def _header_value(item: lasio.HeaderItem, separator: str, *, parameter: bool = F
 
 def _writable_format(fmt: str, mnemonic: str) -> str:
     element = value_format(fmt)
-    if element.upper() not in ("F", "I", "E", "S") and not re.fullmatch(r"[DMYhms/:.\- ]+", element):
-        raise ValueError(f"Unsupported LAS writing format {{{fmt}}} on {mnemonic}; use an unsized format.")
+    if element.upper() not in ("F", "I", "E", "S") and not strftime_format(element):
+        raise LasWriteError(f"Unsupported LAS writing format {{{fmt}}} on {mnemonic}; use an unsized format.")
     return element.upper()
 
 
 def _check_field(mnemonic: str, field: str, text: str, forbidden: str, *, whitespace: bool = False) -> None:
     character = next((c for c in text if c in forbidden or (whitespace and c.isspace())), None)
     if character is not None:
-        raise ValueError(f"LAS header {mnemonic} {field} cannot contain {character!r}: {text!r}.")
+        raise LasWriteError(f"LAS header {mnemonic} {field} cannot contain {character!r}: {text!r}.")
 
 
-def _header_line(mnemonic: str, unit: str, value: object, description: str, *, las3: bool) -> str:
+def _header_line(item: _Item, value: str, *, las3: bool) -> str:
     """Format a header line, rejecting fields that the LAS delimiters would split differently."""
-    text = "" if value is None else str(value)
+    mnemonic, unit, description = item.mnemonic, item.unit, item.description
     reserved = "{}|" if las3 else ""
     if not mnemonic or mnemonic[0] in "#~":
-        raise ValueError(f"LAS header mnemonic {mnemonic!r} must be nonempty and cannot start with '#' or '~'.")
+        raise LasWriteError(f"LAS header mnemonic {mnemonic!r} must be nonempty and cannot start with '#' or '~'.")
     _check_field(mnemonic, "mnemonic", mnemonic, ".:" + reserved, whitespace=True)
     _check_field(mnemonic, "unit", unit, ":" + reserved, whitespace=True)
-    quoted = len(text) > 1 and text[0] == text[-1] == '"' and '"' not in text[1:-1]
+    quoted = len(value) > 1 and value[0] == value[-1] == '"' and '"' not in value[1:-1]
     if not quoted:
-        _check_field(mnemonic, "value", text, reserved)
-    base, fmt, association = split_header_fields(description) if las3 else (description, None, None)
-    if fmt is not None:
+        _check_field(mnemonic, "value", value, reserved)
+    _check_field(mnemonic, "description", description, ":" + reserved)
+    fmt = item.format if las3 else ""
+    association = item.association.strip() if las3 else ""
+    if fmt:
         _writable_format(fmt, mnemonic)
-    _check_field(mnemonic, "description", base, ":" + reserved)
-    prefix = f"{mnemonic}.{unit} {text} : "
-    line = _single_line(prefix + description, f"LAS header {mnemonic}")
+    suffix = [f"{{{fmt}}}" if fmt else "", f"| {association}" if association else ""]
+    prefix = f"{mnemonic}.{unit} {value} : "
+    text = " ".join(part for part in [description, *suffix] if part)
+    line = _single_line(prefix + text, f"LAS header {mnemonic}").rstrip()
     # A quote in the unit can pair with a value's opening quote and expose a literal | or {format}.
-    if las3 and '"' in prefix and split_header_fields(line) != ((prefix + base).rstrip(), fmt, association):
-        raise ValueError(f"LAS header {mnemonic} contains ambiguous double quotes.")
+    if las3 and '"' in prefix:
+        try:
+            fields = split_header_fields(line)
+        except LasParseError:
+            fields = None
+        if fields != ((prefix + description).rstrip(), fmt or None, association or None):
+            raise LasWriteError(f"LAS header {mnemonic} contains ambiguous double quotes.")
     return line + "\n"
 
 
-def _well_lines(las: lasio.LASFile, index: dict[str, str], *, las3: bool, separator: str) -> list[str]:
-    unit = str(las.curves[0].unit)
-    lines = [_header_line(name, unit, value, str(las.well[name].descr), las3=las3) for name, value in index.items()]
-    for item in las.well:
+def _well_lines(well: list[_Item], index: dict[str, str], unit: str, *, las3: bool, separator: str) -> list[str]:
+    given = {item.mnemonic.upper(): item for item in well}
+    lines = [
+        _header_line(_Item(name, "" if name == "NULL" else unit, value, _INDEX_DESCRIPTIONS[name]), value, las3=las3)
+        for name, value in index.items()
+    ]
+    for item in well:
         if item.mnemonic.upper() not in index:
-            value = _header_value(item, separator) if las3 else item.value
-            lines.append(_header_line(item.original_mnemonic, item.unit, value, item.descr, las3=las3))
+            lines.append(_header_line(item, _header_value(item, separator) if las3 else item.value, las3=las3))
+    missing = dict(_WELL_DESCRIPTIONS)
     if las3:
-        required = {"ca": ("PROV", "UWI", "LIC"), "us": ("STAT", "CNTY", "API")}
-        country = las.well.get("CTRY")
-        missing = list(required.get(str(country.value).strip().lower(), ())) if country is not None else []
-        if not all(name in las.well for name in ("X", "Y", "HZCS", "GDAT")):
-            missing.extend(("LATI", "LONG", "GDAT"))
-        lines.extend(f"{name}. : {name}\n" for name in missing if name not in las.well)
+        if not {"X", "Y", "HZCS", "GDAT"} <= given.keys():
+            missing |= {"LATI": "LATITUDE", "LONG": "LONGITUDE", "GDAT": "GEODETIC DATUM"}
+        country = given.get("CTRY")
+        if country and country.value.strip().lower() == "ca":
+            missing["LIC"] = "LICENSE NUMBER"
+    lines.extend(
+        _header_line(_Item(name, description=description), "", las3=las3)
+        for name, description in missing.items()
+        if name not in given
+    )
     return lines
 
 
-def _curve_format(curve: lasio.CurveItem, values: Iterable[object]) -> tuple[str, str]:
-    description, fmt, association = split_header_fields(curve.descr)
-    if fmt is None:
-        fmt = "S" if any(isinstance(v, str) for v in values) else "F"
-    element = _writable_format(fmt, curve.mnemonic)
-    suffix = f" | {association}" if association else ""
-    return f"{description} {{{fmt}}}{suffix}".strip(), element
+def _default_format(dtype: pl.DataType) -> str:
+    if dtype.is_integer():
+        return "I"
+    if dtype.is_numeric() or dtype == pl.Null:
+        return "F"
+    return _DATE_FORMATS.get(dtype.base_type(), "S")
 
 
 def _data_value(value: object, fmt: str, null: Decimal, separator: str) -> str:
@@ -163,10 +221,10 @@ def _data_value(value: object, fmt: str, null: Decimal, separator: str) -> str:
         if number.is_nan() or number == null:
             return _fixed(null)
         if not number.is_finite():
-            raise ValueError(f"Invalid numeric LAS value: {value!r}")
+            raise LasWriteError(f"Invalid numeric LAS value: {value!r}")
         if fmt == "I":
             if number != number.to_integral_value():
-                raise ValueError(f"Non-integer LAS value for I: {value!r}")
+                raise LasWriteError(f"Non-integer LAS value for I: {value!r}")
             return str(int(number))
         if fmt == "E":
             return format(number, "E")
@@ -175,84 +233,82 @@ def _data_value(value: object, fmt: str, null: Decimal, separator: str) -> str:
     text = _single_line(str(value), "LAS string")
     if '"' in text:
         if text.startswith('"') or '""' in text or separator in text:
-            raise ValueError("LAS string cannot be represented with the selected delimiter and embedded quotes.")
+            raise LasWriteError("LAS string cannot be represented with the selected delimiter and embedded quotes.")
         return text
     return f'"{text}"'
 
 
 def write_las_to_stream(
-    las: lasio.LASFile,
+    data: pl.DataFrame,
     *,
-    null_value: int | float,
+    null_value: float,
+    curves: HeaderInput | None = None,
+    well: HeaderInput | None = None,
+    parameters: HeaderInput | None = None,
+    other: str = "",
+    delimiter: Literal["SPACE", "COMMA", "TAB"] = "SPACE",
     dataset_type: Literal["log", "core"] = "log",
     version: Literal["2.0", "3.0"] = "3.0",
 ) -> StringIO:
-    """Write one unwrapped Log or Core data set without modifying the input LASFile."""
-    if version not in ("2.0", "3.0") or dataset_type not in ("log", "core"):
-        raise ValueError(f"Unsupported LAS version or dataset type: {version}, {dataset_type}")
+    """Write one unwrapped Log or Core data set with a curve for each DataFrame column."""
+    if version not in ("2.0", "3.0") or dataset_type not in ("log", "core") or delimiter not in DELIMITERS:
+        raise LasWriteError(
+            f"Unsupported LAS version, dataset type, or delimiter: {version}, {dataset_type}, {delimiter}"
+        )
     las3 = version == "3.0"
     core = dataset_type == "core"
     if core and not las3:
-        raise ValueError("LAS 2 cannot represent a LAS 3 Core data set.")
-    if las3 and las.other.strip():
-        raise ValueError("LAS 3 cannot represent nonempty ~Other content.")
+        raise LasWriteError("LAS 2 cannot represent a LAS 3 Core data set.")
+    if las3 and other.strip():
+        raise LasWriteError("LAS 3 cannot represent nonempty ~Other content.")
     null = _decimal(null_value)
-    if not null.is_finite() or null != _decimal(las.well["NULL"].value):
-        raise ValueError("The null value must match the LAS well header and be finite.")
-    index = las.curves[0].data if las.curves else None
-    if index is None or not len(index):
-        raise ValueError("LAS data must contain at least one row.")
-    index_headers = _index_headers(index, log=not core, null=null)
+    if not null.is_finite():
+        raise LasWriteError("The null value must be finite.")
+    if data.is_empty():
+        raise LasWriteError("LAS data must contain at least one row.")
+    curve_items = _items(curves)
+    items = [curve_items.get(name) or _Item(name) for name in data.columns]
+    index = _index_headers(data.to_series(0).to_list(), log=not core, null=null) | {"NULL": _fixed(null)}
     if not las3:
-        _check_las2_index(las.curves[0], index_headers)
+        _check_las2_index(items[0], index)
 
-    dlm_item = las.version.get("DLM") if las3 else None
-    dlm = str(dlm_item.value or "SPACE").strip().upper() if dlm_item is not None else "SPACE"
-    if dlm not in DELIMITERS:
-        raise ValueError(f"Unsupported LAS delimiter: {dlm!r}")
-    separator = DELIMITERS[dlm]
+    separator = DELIMITERS[delimiter] if las3 else " "
     stream = StringIO(newline="\n" if las3 else "\r\n")
     stream.write(f"~Version\nVERS. {version} : LAS version\nWRAP. NO : One line per sample\n")
     if las3:
-        stream.write(f"DLM. {dlm} : Column delimiter\n")
-    for item in las.version:
-        if item.mnemonic.upper() not in {"VERS", "WRAP", "DLM"}:
-            stream.write(_header_line(item.original_mnemonic, item.unit, item.value, item.descr, las3=las3))
-
+        stream.write(f"DLM. {delimiter} : Column delimiter\n")
     stream.write("~Well\n")
-    stream.writelines(_well_lines(las, index_headers, las3=las3, separator=separator))
+    stream.writelines(_well_lines(list(_items(well).values()), index, items[0].unit, las3=las3, separator=separator))
     parameter_section = "~Core_Parameter\n" if core else "~Parameter\n"
-    parameters = [
-        _header_line(
-            item.original_mnemonic,
-            item.unit,
-            _header_value(item, separator, parameter=True) if las3 else item.value,
-            item.descr,
-            las3=las3,
-        )
-        for item in las.params
+    parameter_lines = [
+        _header_line(item, _header_value(item, separator, parameter=True) if las3 else item.value, las3=las3)
+        for item in _items(parameters).values()
     ]
     if las3:
         stream.write(parameter_section)
-        stream.writelines(parameters)
+        stream.writelines(parameter_lines)
     stream.write("~Core_Definition\n" if core else "~Curve\n")
+    columns = []
     formats = []
-    for curve in las.curves:
-        if curve.data is None or len(curve.data) != len(index):
-            raise ValueError(f"LAS curves must have matching data lengths: {curve.mnemonic}.")
-        description, fmt = _curve_format(curve, curve.data) if las3 else (curve.descr, "F")
-        formats.append(fmt)
-        stream.write(_header_line(curve.original_mnemonic, curve.unit, curve.value, description, las3=las3))
+    for item, column in zip(items, data.get_columns(), strict=True):
+        if las3:
+            item = replace(item, format=item.format or _default_format(column.dtype))
+            pattern = strftime_format(value_format(item.format))
+            if pattern and column.dtype.is_temporal():
+                column = column.dt.to_string(pattern)
+        stream.write(_header_line(item, item.value, las3=las3))
+        formats.append(_writable_format(item.format, item.mnemonic) if las3 else "F")
+        columns.append(column.to_list())
     if not las3:
         stream.write(parameter_section)
-        stream.writelines(parameters)
+        stream.writelines(parameter_lines)
         stream.write("~Other\n")
-        for line in StringIO(las.other, newline=None):
+        for line in StringIO(other, newline=None):
             if line.lstrip().startswith("~"):
-                raise ValueError("LAS 2 ~Other lines cannot start with '~'.")
+                raise LasWriteError("LAS 2 ~Other lines cannot start with '~'.")
             stream.write(line.rstrip("\n") + "\n")
     stream.write("~Core_Data | Core_Definition\n" if core else "~ASCII\n")
-    for row in zip(*(curve.data for curve in las.curves), strict=True):
+    for row in zip(*columns, strict=True):
         stream.write(
             separator.join(_data_value(v, fmt, null, separator) for v, fmt in zip(row, formats, strict=True)) + "\n"
         )
