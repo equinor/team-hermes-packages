@@ -1,5 +1,5 @@
 import re
-from datetime import date
+from datetime import date, time
 from decimal import Decimal
 from io import StringIO
 from typing import Literal
@@ -139,13 +139,15 @@ class TestWriteLasToStream:
         assert Decimal(well["STRT"]["value"]) == Decimal(well["STOP"]["value"]) == Decimal(str(NULL_VALUE))
 
     def test_writes_null_for_missing_text_but_keeps_literal_null_tokens(self) -> None:
-        data = pl.DataFrame({"DEPTH": [100.0, 101.0, 102.0], "TEXT": ["-9999", "NaN", None]})
+        data = pl.DataFrame(
+            {"DEPTH": [100.0, 101.0, 102.0, 103.0], "TEXT": pl.Series(["-9999", "NaN", None, -9999], dtype=pl.Object)}
+        )
 
         content = write_las_to_stream(data, null_value=NULL_VALUE, dataset_type="core").getvalue()
         [section] = read_las(content.encode())
 
-        assert content.splitlines()[-1] == "102.0 -9999.0"
-        assert section["data"]["TEXT"].to_list() == ["-9999", "NaN", None]
+        assert content.splitlines()[-2:] == ["102.0 -9999.0", "103.0 -9999.0"]
+        assert section["data"]["TEXT"].to_list() == ["-9999", "NaN", None, None]
 
     def test_writes_a_single_quote_character_in_space_delimited_text(self) -> None:
         data = _with_column(_data([100.0, 101.0]), "SIZE", ['3"', '2"'])
@@ -167,6 +169,10 @@ class TestWriteLasToStream:
     def test_rejects_nonempty_other_section(self) -> None:
         with pytest.raises(LasWriteError, match="~Other"):
             write_las_to_stream(_data([100.0]), null_value=NULL_VALUE, other="Important metadata")
+
+    def test_reports_unknown_header_fields_as_write_errors(self) -> None:
+        with pytest.raises(LasWriteError, match="WELL.*descr"):
+            write_las_to_stream(_data([100.0]), null_value=NULL_VALUE, well={"WELL": {"descr": "Well name"}})
 
     def test_writes_null_header_from_null_value(self) -> None:
         well = {"NULL": {"value": "-1", "description": "Ignored"}}
@@ -271,6 +277,20 @@ class TestWriteLasToStream:
         assert section["curves"]["LOGGED"]["format"] == "DD/MM/YYYY"
         assert section["data"].select("SAMPLED", "LOGGED").equals(data.select("SAMPLED", "LOGGED"))
 
+    @pytest.mark.parametrize("value", ["not a date", "02/29/2025", "25/12/2025", time(12, 30)])
+    def test_rejects_dates_that_do_not_match_the_column_format(self, value: str | time) -> None:
+        data = pl.DataFrame({"DEPTH": [100.0], "SAMPLED": [value]})
+
+        with pytest.raises(LasWriteError, match="SAMPLED"):
+            write_las_to_stream(data, null_value=NULL_VALUE, curves={"SAMPLED": {"format": "MM/DD/YYYY"}})
+
+    def test_writes_valid_date_strings_and_missing_dates(self) -> None:
+        data = pl.DataFrame({"DEPTH": [1, 2, 3], "SAMPLED": ["03/04/2025", "", None]})
+        stream = write_las_to_stream(data, null_value=NULL_VALUE, curves={"SAMPLED": {"format": "MM/DD/YYYY"}})
+
+        [section] = read_las(stream.read().encode())
+        assert section["data"]["SAMPLED"].to_list() == [date(2025, 3, 4), None, None]
+
     def test_read_section_writes_back_unchanged(self) -> None:
         data = pl.DataFrame(
             {
@@ -357,7 +377,7 @@ class TestWriteLasToStream:
         assert content.splitlines()[-1] == {"COMMA": "101.0,-9999.0", "TAB": "101.0\t-9999.0"}[delimiter]
         assert section["data"].rows() == [(100.0, 0.1), (101.0, None)]
 
-    def test_comma_delimiter_preserves_well_values_and_associations(self) -> None:
+    def test_comma_delimiter_preserves_well_and_version_values_and_associations(self) -> None:
         curves = {"DEPTH": {"description": "Depth", "association": "RUN[1],RUN[2]"}}
 
         content = write_las_to_stream(
@@ -365,13 +385,38 @@ class TestWriteLasToStream:
             null_value=NULL_VALUE,
             curves=curves,
             well={"COMP": {"value": "ACME,Inc"}},
+            version_headers={"PROG": {"value": "ACME,Inc", "description": "Program"}},
             delimiter="COMMA",
             dataset_type="core",
         ).getvalue()
         [section] = read_las(content.encode())
 
         assert section["headers"]["well"]["COMP"]["value"] == "ACME,Inc"
+        assert section["headers"]["version"]["PROG"]["value"] == "ACME,Inc"
         assert "Depth {F} | RUN[1],RUN[2]" in content
+
+    @pytest.mark.parametrize("version", ["2.0", "3.0"])
+    def test_preserves_extra_version_headers_but_writes_its_own_settings(self, version: Literal["2.0", "3.0"]) -> None:
+        [source] = read_las(
+            b"~Version\nvers. 3.0\nwrap. NO\ndlm. COMMA\nPROG. Logger : Program\n"
+            b"~Well\n~Curve\nDEPTH.m : Depth {F}\n~ASCII\n100\n"
+        )
+        stream = write_las_to_stream(
+            source["data"],
+            null_value=NULL_VALUE,
+            curves=source["curves"],
+            version=version,
+            version_headers=source["headers"]["version"],
+        )
+
+        [result] = read_las(stream.read().encode())
+        headers = result["headers"]["version"]
+        assert headers["PROG"] == source["headers"]["version"]["PROG"]
+        assert {key: item["value"] for key, item in headers.items() if key != "PROG"} == {
+            "VERS": version,
+            "WRAP": "NO",
+            **({"DLM": "SPACE"} if version == "3.0" else {}),
+        }
 
     def test_keeps_the_delimiter_in_parameter_values_and_associations(self) -> None:
         parameters = {
@@ -407,6 +452,12 @@ class TestWriteLasToStream:
         content = write_las_to_stream(data, null_value=NULL_VALUE, curves=curves).getvalue()
 
         assert content.splitlines()[-1].split()[-2:] == ["1E-10", "42"]
+
+    def test_rejects_integers_that_cannot_be_read_as_int64(self) -> None:
+        data = pl.DataFrame({"DEPTH": [100.0], "COUNT": [2**63]})
+
+        with pytest.raises(LasWriteError, match="Int64"):
+            write_las_to_stream(data, null_value=NULL_VALUE, curves={"COUNT": {"format": "I"}})
 
     @pytest.mark.parametrize(
         ("mnemonic", "unit", "index", "message"),

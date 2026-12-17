@@ -7,7 +7,7 @@ import polars as pl
 
 from .constants import DELIMITERS
 from .errors import LasParseError
-from .headers import split_header_fields, strftime_format, value_format
+from .headers import parse_dates, split_header_fields, strftime_format, value_format
 from .types import LasHeaderItem, LasHeaderSection, LasMetaHeaders, LasSection
 
 
@@ -138,9 +138,8 @@ def _las3_column(name: str, curve: LasHeaderItem, fields: list[str], null: float
     kind = fmt[:1].upper()
     pattern = strftime_format(fmt)
     if pattern and any(letter in fmt for letter in "DMY"):
-        dtype = pl.Datetime if any(letter in fmt for letter in "hms") else pl.Date
-        values = text.str.strptime(dtype, pattern, strict=False)
-    elif kind in ("F", "E", "I"):
+        return parse_dates(text, fmt, pattern, error=LasParseError)
+    if kind in ("F", "E", "I"):
         values = text.cast(pl.Int64 if kind == "I" else pl.Float64, strict=False)
     elif fmt:
         # String, time-only and other formats stay text.

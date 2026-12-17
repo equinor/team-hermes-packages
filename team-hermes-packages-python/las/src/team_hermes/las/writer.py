@@ -1,5 +1,5 @@
 import re
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable
 from dataclasses import dataclass, replace
 from decimal import Decimal, InvalidOperation
 from io import StringIO
@@ -11,9 +11,8 @@ import polars as pl
 
 from .constants import DELIMITERS
 from .errors import LasParseError, LasWriteError
-from .headers import split_header_fields, strftime_format, value_format
-
-type HeaderInput = Mapping[str, Mapping[str, object]]
+from .headers import parse_dates, split_header_fields, strftime_format, value_format
+from .types import HeaderInput
 
 _INDEX_DESCRIPTIONS = {"STRT": "START DEPTH", "STOP": "STOP DEPTH", "STEP": "STEP", "NULL": "NULL VALUE"}
 # Standard ~Well lines, written with an empty value when missing.
@@ -51,10 +50,15 @@ class _Item:
 
 def _items(section: HeaderInput | None) -> dict[str, _Item]:
     """Read header items keyed by name, as the reader returns them; the mnemonic defaults to the key."""
-    return {
-        name: _Item(**{"mnemonic": name} | {key: "" if value is None else str(value) for key, value in item.items()})
-        for name, item in (section or {}).items()
-    }
+    items = {}
+    for name, item in (section or {}).items():
+        fields = {key: "" if value is None else str(value) for key, value in item.items()}
+        fields.setdefault("mnemonic", name)
+        try:
+            items[name] = _Item(**fields)
+        except TypeError as exc:
+            raise LasWriteError(f"Invalid LAS header {name}: {exc}") from exc
+    return items
 
 
 def _decimal(value: object) -> Decimal:
@@ -213,6 +217,24 @@ def _default_format(dtype: pl.DataType) -> str:
     return _DATE_FORMATS.get(dtype.base_type(), "S")
 
 
+def _date_text(column: pl.Series, fmt: str, pattern: str) -> pl.Series:
+    has_date = any(part in fmt for part in "DMY")
+    has_time = any(part in fmt for part in "hms")
+    if column.dtype == pl.Null:
+        return column
+    if (
+        column.dtype == pl.Datetime
+        or (column.dtype == pl.Date and not has_time)
+        or (column.dtype == pl.Time and not has_date)
+    ):
+        column = column.dt.to_string(pattern)
+    elif column.dtype != pl.String:
+        raise LasWriteError(f"Cannot write {column.dtype} as {{{fmt}}} in LAS column {column.name!r}.")
+    if has_date:
+        parse_dates(column.replace("", None), fmt, pattern, error=LasWriteError)
+    return column
+
+
 def _data_value(value: object, fmt: str, null: Decimal, separator: str) -> str:
     if value is None or value == "":
         return _fixed(null)
@@ -225,6 +247,8 @@ def _data_value(value: object, fmt: str, null: Decimal, separator: str) -> str:
         if fmt == "I":
             if number != number.to_integral_value():
                 raise LasWriteError(f"Non-integer LAS value for I: {value!r}")
+            if not -(2**63) <= number < 2**63:
+                raise LasWriteError(f"LAS integer outside the Int64 range: {value!r}")
             return str(int(number))
         if fmt == "E":
             return format(number, "E")
@@ -244,6 +268,7 @@ def write_las_to_stream(
     null_value: float,
     curves: HeaderInput | None = None,
     well: HeaderInput | None = None,
+    version_headers: HeaderInput | None = None,
     parameters: HeaderInput | None = None,
     other: str = "",
     delimiter: Literal["SPACE", "COMMA", "TAB"] = "SPACE",
@@ -277,6 +302,9 @@ def write_las_to_stream(
     stream.write(f"~Version\nVERS. {version} : LAS version\nWRAP. NO : One line per sample\n")
     if las3:
         stream.write(f"DLM. {delimiter} : Column delimiter\n")
+    for item in _items(version_headers).values():
+        if item.mnemonic.upper() not in {"VERS", "WRAP", "DLM"}:
+            stream.write(_header_line(item, item.value, las3=las3))
     stream.write("~Well\n")
     stream.writelines(_well_lines(list(_items(well).values()), index, items[0].unit, las3=las3, separator=separator))
     parameter_section = "~Core_Parameter\n" if core else "~Parameter\n"
@@ -293,9 +321,10 @@ def write_las_to_stream(
     for item, column in zip(items, data.get_columns(), strict=True):
         if las3:
             item = replace(item, format=item.format or _default_format(column.dtype))
-            pattern = strftime_format(value_format(item.format))
-            if pattern and column.dtype.is_temporal():
-                column = column.dt.to_string(pattern)
+            fmt = value_format(item.format)
+            pattern = strftime_format(fmt)
+            if pattern:
+                column = _date_text(column, fmt, pattern)
         stream.write(_header_line(item, item.value, las3=las3))
         formats.append(_writable_format(item.format, item.mnemonic) if las3 else "F")
         columns.append(column.to_list())

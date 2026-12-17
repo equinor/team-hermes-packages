@@ -39,8 +39,8 @@ Write a log and read it back:
 ## Reading
 
 `read_las(raw, file_path="")` takes the file contents as bytes and returns a
-list with one section per data section. Each section is a dict with `data` (a
-DataFrame), `curves` (column definitions keyed by column name) and `headers`.
+list of `LasSection` dicts, one per data section. Each has `data` (a DataFrame),
+`curves` (column definitions keyed by column name) and `headers`.
 `file_path` is only stored as `headers["file"]`. Errors raise `LasParseError`,
 a subclass of `ValueError`.
 
@@ -85,14 +85,16 @@ data, where the specs are stricter.
 ## Writing
 
 `write_las_to_stream(data, *, null_value, curves=None, well=None,
-parameters=None, other="", delimiter="SPACE", dataset_type="log",
+version_headers=None, parameters=None, other="", delimiter="SPACE", dataset_type="log",
 version="3.0")` writes one unwrapped data set to an `io.StringIO`, with a curve
 for each DataFrame column.
 
-`curves`, `well` and `parameters` are header sections shaped like the reader's:
-dicts keyed by column or header name. Each item may set `mnemonic` (the key by
-default), `unit`, `value`, `description`, `format` and `association`. To write
-a section back, pass its `data`, `curves` and `headers["well"]`.
+`curves`, `well`, `version_headers` and `parameters` are dicts keyed by column
+or header name. Each item may set `mnemonic` (the key by default), `unit`,
+`value`, `description`, `format` and `association`. For example, pass
+`curves={"DATE": {"format": "MM/DD/YYYY"}}` to write month first.
+Pass `version_headers=section["headers"]["version"]` to keep extra lines such
+as `PROG`. The writer sets `VERS`, `WRAP` and `DLM` from the output settings.
 
 | Arguments             | Output                                                            |
 | --------------------- | ----------------------------------------------------------------- |
@@ -100,8 +102,8 @@ a section back, pass its `data`, `curves` and `headers["well"]`.
 | `dataset_type="core"` | LAS 3.0 Core: `~Core_Parameter`, `~Core_Definition`, `~Core_Data` |
 | `version="2.0"`       | LAS 2.0 Log                                                       |
 
-- `null_value` must be finite. It is written as the well `NULL`, and for nulls
-  and NaN.
+- `null_value` must be finite. It sets the well `NULL` and replaces missing
+  values, empty strings and NaN. Use `None` for missing text, not `"-9999"`.
 - A log's first column is its index and must be numeric, finite, not `NULL`,
   and strictly increasing or decreasing.
 - The writer sets `STRT`, `STOP` and `STEP` from the first column, with `STEP=0`
@@ -112,8 +114,9 @@ a section back, pass its `data`, `curves` and `headers["well"]`.
   them. LAS 2 numbers use plain decimal notation, as the spec allows no exponents.
 - In LAS 3, a column without a format gets one from its type: `{I}` for
   integers, `{F}` for other numbers, `{DD/MM/YYYY}` for dates,
-  `{DD/MM/YYYY hh:mm:ss}` for datetimes and `{S}` otherwise. Dates are written
-  in their column's format. Text data is quoted, and header text when needed.
+  `{DD/MM/YYYY hh:mm:ss}` for datetimes, `{hh:mm:ss}` for times and `{S}` for
+  text. Pass dates directly or use strings that match the declared format.
+  Text data is quoted, and header text when needed.
   Other header values, such as numeric lists, are written as given, so separate
   list items with the delimiter character.
 - LAS 3 adds empty `LATI`, `LONG` and `GDAT` lines when missing (unless `X`,

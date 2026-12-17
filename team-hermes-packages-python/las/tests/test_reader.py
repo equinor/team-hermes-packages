@@ -385,6 +385,7 @@ def test_declared_format_sets_column_type() -> None:
         ("VALUE. : value {F}", "high"),
         ("DATE. : date {DD/MM/YYYY}", '"2025-03-04"'),
         ("DATE. : date {MM/DD/YYYY}", '"25/12/2025"'),
+        ("DATE. : date {MM/DD/YYYY}", '"03/04/25"'),
     ],
 )
 def test_rejects_values_that_do_not_match_the_declared_format(curve: str, value: str) -> None:
