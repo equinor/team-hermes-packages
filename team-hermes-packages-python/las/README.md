@@ -8,6 +8,8 @@ specifications. Neither reading nor writing certifies that a file conforms to LA
 
 ## Installation
 
+The library only needs Polars at runtime; `lasio` is used only for a test.
+
 From the repository root, build and install the wheel into an activated Python
 3.12+ environment:
 
