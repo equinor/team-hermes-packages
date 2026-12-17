@@ -119,6 +119,17 @@
           "jsonpath": "$.package[?(@.name.value == 'team-hermes-validation')].version"
         }
       ]
+    },
+    "team-hermes-packages-python/las": {
+      "release-type": "python",
+      "component": "team-hermes-las",
+      "extra-files": [
+        {
+          "type": "toml",
+          "path": "/team-hermes-packages-python/uv.lock",
+          "jsonpath": "$.package[?(@.name.value == 'team-hermes-las')].version"
+        }
+      ]
     }
   }
 }

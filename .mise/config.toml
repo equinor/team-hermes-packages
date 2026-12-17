@@ -76,6 +76,10 @@ run = "uv run --no-project --isolated --with ./elasticsearch --with 'pytest>=9.1
 dir = "{{config_root}}/{{vars.python_workspace_dir}}"
 run = "uv run --no-project --isolated --with ./validation --with 'pytest>=9.1,<10' pytest -W default::DeprecationWarning validation/tests"
 
+[tasks."python:test:las"]
+dir = "{{config_root}}/{{vars.python_workspace_dir}}"
+run = "uv run --no-project --isolated --with ./las --with 'pytest>=9.1,<10' pytest -W default::DeprecationWarning las/tests"
+
 [tasks."python:build"]
 dir = "{{config_root}}/{{vars.python_workspace_dir}}"
 alias = "team-hermes-packages-python:build"

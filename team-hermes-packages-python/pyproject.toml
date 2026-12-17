@@ -13,6 +13,7 @@ members = [
   "sqlalchemy-core",
   "sqlalchemy-faceted-search",
   "sqlalchemy-repository",
+  "las",
 ]
 
 [tool.pytest.ini_options]
@@ -33,6 +34,7 @@ search-path = [
   "sqlalchemy-core/src",
   "sqlalchemy-faceted-search/src",
   "sqlalchemy-repository/src",
+  "las/src",
 ]
 python-version = "3.12"
 

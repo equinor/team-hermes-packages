@@ -29,6 +29,7 @@ jobs:
           - { task: "test:odata-query", python: "3.12" }
           - { task: "test:elasticsearch", python: "3.12" }
           - { task: "test:validation", python: "3.12" }
+          - { task: "test:las", python: "3.12" }
           - { task: "test:fastapi-error-handling", python: "3.12" }
           - { task: "test:fastapi-error-handling", python: "3.12", fastapi: "fastapi==0.115.6" }
           - { task: "test:fastapi-query", python: "3.12" }
