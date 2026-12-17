@@ -89,6 +89,14 @@ run = "uv build --all-packages --no-sources --out-dir dist"
 dir = "{{config_root}}/{{vars.python_workspace_dir}}"
 run = "uv run --no-project --isolated --with ./authorization --with 'pytest>=9.1,<10' pytest -W default::DeprecationWarning authorization/tests"
 
+[tasks."python:test:fastapi-authentication"]
+dir = "{{config_root}}/{{vars.python_workspace_dir}}"
+run = [
+  "uv build --wheel --package team-hermes-core --no-sources --out-dir dist/fastapi-authentication",
+  "uv build --wheel --package team-hermes-fastapi-authentication --no-sources --out-dir dist/fastapi-authentication",
+  "uv run --no-project --isolated --with ./dist/fastapi-authentication/team_hermes_core-*.whl --with ./dist/fastapi-authentication/team_hermes_fastapi_authentication-*.whl --with 'pytest>=9.1,<10' pytest -W default::DeprecationWarning fastapi-authentication/tests",
+]
+
 [tasks."python:build:sqlalchemy"]
 dir = "{{config_root}}/{{vars.python_workspace_dir}}"
 run = [
