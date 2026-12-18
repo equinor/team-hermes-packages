@@ -5,6 +5,7 @@
   "team-hermes-packages-python/core": "3.0.0",
   "team-hermes-packages-python/validation": "1.0.1",
   "team-hermes-packages-python/authorization": "1.0.1",
+  "team-hermes-packages-python/fastapi-authentication": "0.1.0",
   "team-hermes-packages-python/odata-query": "1.0.1",
   "team-hermes-packages-python/fastapi-error-handling": "3.0.0",
   "team-hermes-packages-python/fastapi-query": "1.0.1",

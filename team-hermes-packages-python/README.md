@@ -9,6 +9,7 @@ Independent Python 3.12+ libraries sharing a uv workspace and lockfile.
 - [OData Query](odata-query/README.md): filter, sorting, and selection contracts; depends on core and Pydantic.
 - [Validation](validation/README.md): framework-independent validation rules, results, and serializable reports.
 - [Authorization](authorization/README.md): dependency-free role and attribute-based permission checks.
+- [FastAPI Authentication](fastapi-authentication/README.md): OAuth2 and OpenID Connect authentication for FastAPI.
 - [FastAPI Error Handling](fastapi-error-handling/README.md): application error responses and correlation IDs.
 - [FastAPI Query](fastapi-query/README.md): FastAPI filtering, selection, ordering, and pagination helpers.
 - [SQLAlchemy Core](sqlalchemy-core/README.md): shared SQLAlchemy filter compilation.

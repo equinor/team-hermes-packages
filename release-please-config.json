@@ -109,6 +109,17 @@
         }
       ]
     },
+    "team-hermes-packages-python/fastapi-authentication": {
+      "release-type": "python",
+      "component": "team-hermes-fastapi-authentication",
+      "extra-files": [
+        {
+          "type": "toml",
+          "path": "/team-hermes-packages-python/uv.lock",
+          "jsonpath": "$.package[?(@.name.value == 'team-hermes-fastapi-authentication')].version"
+        }
+      ]
+    },
     "team-hermes-packages-python/validation": {
       "release-type": "python",
       "component": "team-hermes-validation",

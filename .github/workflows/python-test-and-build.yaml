@@ -36,6 +36,7 @@ jobs:
           - { task: "test:fastapi-query", python: "3.12", fastapi: "fastapi==0.115.6", pydantic: "pydantic==2.9.0" }
           - { task: "test:sqlalchemy", python: "3.12" }
           - { task: "test:authorization", python: "3.12" }
+          - { task: "test:fastapi-authentication", python: "3.12" }
           - { task: test, python: "3.12" }
           - { task: test, python: "3.13" }
           - { task: test, python: "3.14" }
