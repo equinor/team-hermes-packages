@@ -8,6 +8,11 @@ import { useEffect, useMemo, useState } from 'react'
 
 import { OmniaMap, useNearestFirstPopup } from '@/index'
 import { createBathymetryStyle, loadWorldBasemapStyle, splitWorldBasemapStyle } from '@/stories/bathymetry-style'
+import {
+  createOffshoreWindReferenceLayers,
+  useVectorTileLayerPopup,
+  useOpenStreetMapWindPoints,
+} from '@/stories/OffshoreWindExample'
 import { DEFAULT_VISIBLE_REFERENCE_LAYERS, type ReferenceLayersArgs } from '@/stories/ReferenceLayersExample'
 import { createPlacesLayer, createSodirReferenceLayers, NORWEGIAN_CITIES } from '@/stories/sample-data'
 function registerArchive(name: string, signal: AbortSignal) {
@@ -45,19 +50,26 @@ function registerArchive(name: string, signal: AbortSignal) {
 
 export function BathymetryExample({
   includeReferenceLayers = false,
+  includeOffshoreWind = false,
   visibleReferenceLayers = DEFAULT_VISIBLE_REFERENCE_LAYERS,
   ...args
 }: ReferenceLayersArgs & {
   includeReferenceLayers?: boolean
+  includeOffshoreWind?: boolean
 }) {
   const [overlayLayers, setOverlayLayers] = useState<VectorTileLayer[]>([])
   const [basemap, setBasemap] = useState<Basemap>()
   const [error, setError] = useState<string>()
   const [mapElement, setMapElement] = useState<ArcgisMap | null>(null)
-  const referenceLayers = useMemo(
+  const sodirLayers = useMemo(
     () => (includeReferenceLayers ? createSodirReferenceLayers() : []),
     [includeReferenceLayers]
   )
+  const offshoreWindLayers = useMemo(
+    () => (includeOffshoreWind ? createOffshoreWindReferenceLayers() : []),
+    [includeOffshoreWind]
+  )
+  const referenceLayers = useMemo(() => [...sodirLayers, ...offshoreWindLayers], [sodirLayers, offshoreWindLayers])
   const cities = useMemo(
     () => (includeReferenceLayers ? createPlacesLayer(NORWEGIAN_CITIES, { title: 'Cities' }) : undefined),
     [includeReferenceLayers]
@@ -69,7 +81,9 @@ export function BathymetryExample({
     }
   }, [referenceLayers, visibleReferenceLayers])
 
-  useNearestFirstPopup(mapElement, includeReferenceLayers)
+  useNearestFirstPopup(mapElement, includeReferenceLayers && !includeOffshoreWind)
+  useVectorTileLayerPopup(mapElement, includeOffshoreWind ? referenceLayers : [])
+  useOpenStreetMapWindPoints(mapElement, offshoreWindLayers)
 
   useEffect(() => {
     const controller = new AbortController()

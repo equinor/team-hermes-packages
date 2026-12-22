@@ -6,6 +6,11 @@ import { OmniaMap, OmniaMapToolbar } from '@/components'
 import { BathymetryExample } from '@/stories/BathymetryExample'
 import { PUBLIC_WEB_MAP_ID, PUBLIC_BASE_MAPS, snippet } from '@/stories/helpers.ts'
 import {
+  OffshoreWindExample,
+  OFFSHORE_WIND_REFERENCE_LAYER_TITLES,
+  OPENSTREETMAP_WIND_LAYER_TITLE,
+} from '@/stories/OffshoreWindExample'
+import {
   DEFAULT_VISIBLE_REFERENCE_LAYERS,
   ReferenceLayersExample,
   type ReferenceLayersArgs,
@@ -255,4 +260,62 @@ export const BathymetryWithReferenceLayers: StoryObj<ReferenceLayersArgs> = {
     },
   },
   render: (args) => <BathymetryExample {...args} includeReferenceLayers />,
+}
+
+export const BathymetryWithOffshoreWind: StoryObj<ReferenceLayersArgs> = {
+  args: {
+    basemap: 'gray-vector',
+    center: '2,55',
+    zoom: 11,
+    visibleReferenceLayers: [
+      'Facilities and pipelines / Pipelines',
+      'Facilities and pipelines / Facilities, in place',
+      ...OFFSHORE_WIND_REFERENCE_LAYER_TITLES,
+    ],
+  },
+  argTypes: {
+    visibleReferenceLayers: {
+      description: 'Toggle SODIR petroleum and worldwide OSM wind layers over bathymetry.',
+      control: 'check',
+      options: [...SODIR_REFERENCE_LAYER_TITLES, ...OFFSHORE_WIND_REFERENCE_LAYER_TITLES],
+    },
+  },
+  parameters: {
+    docs: {
+      description: {
+        story:
+          'Combines Natural Earth and EMODnet bathymetry with SODIR reference layers and worldwide OSM wind turbines, wind-farm areas, and subsea cables. Turbine icons are loaded for the current map extent from zoom 11. Underwater cables are not consistently linked to individual wind farms in OSM.',
+      },
+    },
+  },
+  render: (args) => <BathymetryExample {...args} includeReferenceLayers includeOffshoreWind />,
+}
+
+export const OffshoreWind: StoryObj<ReferenceLayersArgs> = {
+  args: {
+    basemap: 'gray-vector',
+    center: '2,55',
+    zoom: 11,
+    visibleReferenceLayers: [
+      OPENSTREETMAP_WIND_LAYER_TITLE,
+      'OpenInfraMap / Wind-farm areas worldwide',
+      'OpenInfraMap / Subsea power cables',
+    ],
+  },
+  argTypes: {
+    visibleReferenceLayers: {
+      description: 'Toggle worldwide mapped wind turbines, wind-farm areas, and subsea cables.',
+      control: 'check',
+      options: OFFSHORE_WIND_REFERENCE_LAYER_TITLES,
+    },
+  },
+  parameters: {
+    docs: {
+      description: {
+        story:
+          'OpenStreetMap provides wind-turbine icons for the current map extent from zoom 11. OpenInfraMap vector tiles provide worldwide wind-farm areas and underwater power cables. Pan and zoom to explore other regions. OSM does not consistently link underwater cables to individual wind farms. Data © OpenStreetMap contributors (ODbL); map tiles © Open Infrastructure Map.',
+      },
+    },
+  },
+  render: (args) => <OffshoreWindExample {...args} />,
 }
