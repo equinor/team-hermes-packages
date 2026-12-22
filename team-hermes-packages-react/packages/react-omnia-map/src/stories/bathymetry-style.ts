@@ -13,19 +13,20 @@ type ArcGISStyle = {
 // Natural Earth contours overlap. Draw shallow to deep regardless of feature order in each tile.
 const NATURAL_EARTH_DEPTHS = [0, -200, -1000, -2000, -3000, -4000, -5000, -6000, -7000, -8000, -9000, -10000]
 
-const depthColors = [
-  'interpolate',
-  ['linear'],
-  ['get', 'depth_m'],
-  -4150,
-  '#5c7180',
-  -2000,
-  '#7d918c',
-  -500,
-  '#a8b9b4',
-  -50,
-  '#d6e0dd',
-]
+// Equal log intervals for 10–50 m and 1000–2000 m, with a finite value at sea level.
+const depthOffset = 31.25
+function depthColor(metres: number) {
+  const fraction = Math.log1p(metres / depthOffset) / Math.log1p(4150 / depthOffset)
+  const channel = (shallow: number, deep: number) =>
+    Math.round(shallow + fraction * (deep - shallow))
+      .toString(16)
+      .padStart(2, '0')
+  return `#${channel(226, 80)}${channel(238, 107)}${channel(236, 124)}`
+}
+
+const stops = [4150, 3000, 2000, 1500, 1000, 750, 500, 300, 200, 100, 75, 50, 25, 10, 0]
+const depthColors = ['interpolate', ['linear'], ['get', 'depth_m'], ...stops.flatMap((m) => [-m, depthColor(m)])]
+
 export function createBathymetryStyle(globalUrl: string, offshoreUrl: string) {
   const paint = { 'fill-antialias': false, 'fill-color': depthColors }
   return {
@@ -54,29 +55,18 @@ export function createBathymetryStyle(globalUrl: string, offshoreUrl: string) {
   }
 }
 export function applyBathymetryPaletteToArcGISStyle(arcgisStyle: ArcGISStyle): ArcGISStyle {
-  const expression = depthColors
-  const depthStops: Array<[number, string]> = []
-  for (let index = 3; index < expression.length; index += 2) {
-    const depth = expression[index]
-    const color = expression[index + 1]
-    if (typeof depth === 'number' && typeof color === 'string' && /^#[0-9a-f]{6}$/i.test(color)) {
-      depthStops.push([depth, color])
-    }
-  }
-  if (depthStops.length < 2) throw new Error('EMODnet depth palette has no usable color stops')
-
-  const shallowDepth = depthStops[depthStops.length - 1]![0]
-  const deepDepth = depthStops[0]![0]
-  const depthColorExpression: unknown[] = ['interpolate', ['linear'], ['get', '_symbol']]
-  for (const [depth, color] of [...depthStops].reverse()) {
-    const symbol = ((shallowDepth - depth) / (shallowDepth - deepDepth)) * 5
-    depthColorExpression.push(symbol, color)
-  }
+  // World Basemap uses six ordinal classes rather than measured depths.
+  const depthColorExpression = [
+    'interpolate',
+    ['linear'],
+    ['get', '_symbol'],
+    ...[10, 50, 200, 500, 1500, 4150].flatMap((m, index) => [index, depthColor(m)]),
+  ]
 
   let matchedDepthLayers = 0
   const layers = arcgisStyle.layers.map((layer) => {
     if (layer.id === 'Marine area/bathymetry depth 1') {
-      return { ...layer, paint: { ...layer.paint, 'fill-color': depthStops[depthStops.length - 1]![1] } }
+      return { ...layer, paint: { ...layer.paint, 'fill-color': depthColor(0) } }
     }
     if (/^Bathymetry\/depth [2-7](?:\s|$)/.test(layer.id)) {
       matchedDepthLayers += 1
@@ -120,6 +110,7 @@ export function prepareWorldBasemapStyle(style: ArcGISStyle, styleUrl: string): 
         prepared = { ...prepared, layout: { ...prepared.layout, 'text-field': '{_name_global}' } }
       }
       const paint = { ...prepared.paint }
+      if (layer.id === 'Coastline') paint['line-color'] = '#cbd8d8'
       if (layer.type === 'fill' && !isWaterFillLayer(layer)) {
         if (paint['fill-color'] !== undefined) paint['fill-color'] = warmGrayFillColor(paint['fill-color'])
       }

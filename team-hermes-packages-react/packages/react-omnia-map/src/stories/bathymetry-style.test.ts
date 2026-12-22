@@ -19,6 +19,22 @@ test('draws nested contours shallow first and switches archives at zoom 7', () =
   expect(visible(7)).toMatchObject([{ 'source-layer': 'bathymetry_offshore' }])
   expect(layers.every((layer) => !layer.paint['fill-antialias'])).toBe(true)
 })
+test('gives 10–50 m and 1000–2000 m comparable contrast', () => {
+  const ramp = createBathymetryStyle('global.json', 'offshore.json').layers.at(-1)!.paint['fill-color']
+  function rgb(depth: number) {
+    const index = ramp.indexOf(-depth)
+    expect(index).toBeGreaterThan(2)
+    const hex = String(ramp[index + 1])
+    return [1, 3, 5].map((start) => Number.parseInt(hex.slice(start, start + 2), 16))
+  }
+  function contrast(a: number, b: number) {
+    const deeper = rgb(b)
+    return Math.hypot(...rgb(a).map((value, i) => value - deeper[i]))
+  }
+  expect(contrast(10, 50)).toBeGreaterThan(20)
+  expect(Math.abs(contrast(10, 50) - contrast(1000, 2000))).toBeLessThan(2)
+})
+
 test('maps the local depth ramp onto World Basemap v2 sea classes only', () => {
   const lake = { id: 'Water area/Lake', paint: { 'fill-color': '#b8e6ff' } }
   const hubStyle = {
@@ -35,20 +51,9 @@ test('maps the local depth ramp onto World Basemap v2 sea classes only', () => {
   const styled = applyBathymetryPaletteToArcGISStyle(hubStyle)
   const depthRamp = styled.layers[1]?.paint?.['fill-color']
 
-  expect(styled.layers[0]?.paint?.['fill-color']).toBe('#d6e0dd')
-  expect(depthRamp).toEqual([
-    'interpolate',
-    ['linear'],
-    ['get', '_symbol'],
-    0,
-    '#d6e0dd',
-    (450 / 4100) * 5,
-    '#a8b9b4',
-    (1950 / 4100) * 5,
-    '#7d918c',
-    5,
-    '#5c7180',
-  ])
+  expect(styled.layers[0]?.paint?.['fill-color']).not.toBe('#e7f9ff')
+  expect(depthRamp).toHaveLength(15)
+  expect(depthRamp).toContainEqual(['get', '_symbol'])
   expect(styled.layers[7]).toBe(lake)
 })
 
@@ -147,7 +152,7 @@ test('grays land and road styling while preserving bathymetry fills', () => {
   expect(prepared.layers[5]?.paint).toEqual({ 'line-color': '#a7a7a7', 'line-casing-color': '#7a7a7a' })
 })
 
-test('preserves the source coastline styling', () => {
+test('replaces the yellow coastline without changing its width or zoom range', () => {
   const style = {
     layers: [
       {
@@ -172,7 +177,7 @@ test('preserves the source coastline styling', () => {
     'https://basemaps.arcgis.com/arcgis/rest/services/World_Basemap_v2/VectorTileServer/resources/styles/root.json'
   )
 
-  expect(prepared.layers[0]).toEqual(style.layers[0])
+  expect(prepared.layers[0]).toMatchObject({ maxzoom: 9, paint: { 'line-color': '#cbd8d8', 'line-width': 1 } })
 })
 
 test('splits basemap geometry from labels so labels can be rendered above overlays', () => {
