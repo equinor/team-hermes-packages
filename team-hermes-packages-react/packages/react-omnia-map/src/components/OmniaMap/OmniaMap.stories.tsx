@@ -3,6 +3,7 @@ import type { Meta, StoryObj } from '@storybook/react-vite'
 import { useMemo, useState } from 'react'
 
 import { OmniaMap, OmniaMapToolbar } from '@/components'
+import { BathymetryExample } from '@/stories/BathymetryExample'
 import { PUBLIC_WEB_MAP_ID, PUBLIC_BASE_MAPS, snippet } from '@/stories/helpers.ts'
 import {
   DEFAULT_VISIBLE_REFERENCE_LAYERS,
@@ -214,4 +215,44 @@ export const ReferenceLayers: StoryObj<ReferenceLayersArgs> = {
     },
   },
   render: (args) => <ReferenceLayersExample {...args} />,
+}
+
+export const Bathymetry: Story = {
+  args: { center: '4,60', zoom: 3 },
+  parameters: {
+    docs: {
+      description: {
+        story:
+          'Natural Earth (zoom 0–6) and EMODnet bathymetry (zoom 7–12) streamed directly from public PMTiles archives using HTTP range requests. No local tile server required.',
+      },
+    },
+  },
+  render: (args) => <BathymetryExample {...args} />,
+}
+
+export const BathymetryWithReferenceLayers: StoryObj<ReferenceLayersArgs> = {
+  args: {
+    basemap: 'gray-vector',
+    center: '4,60',
+    zoom: 3,
+    visibleReferenceLayers: [
+      'Borders and areas / Quadrants',
+      'Borders and areas / Quadrants (SBM)',
+      'Borders and areas / Blocks',
+      'Hydrocarbon / Discovery, active - by HC type',
+      'Facilities and pipelines / Pipelines',
+      'Facilities and pipelines / Facilities, in place',
+      'Wellbores / Wellbores, all',
+      'Wellbores / CO2-storage wellbores',
+      'Borders and areas / Sub areas',
+    ],
+  },
+  argTypes: {
+    visibleReferenceLayers: {
+      description: 'Toggles SODIR petroleum layers shown over bathymetry.',
+      control: 'check',
+      options: SODIR_REFERENCE_LAYER_TITLES,
+    },
+  },
+  render: (args) => <BathymetryExample {...args} includeReferenceLayers />,
 }
