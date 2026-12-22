@@ -196,7 +196,7 @@ ${sampleDataSource}
 // File: ReferenceLayersExample.tsx (save beside sample-data.ts)
 ${referenceLayersExampleSource
   .replace("from '@/index'", "from '@team-hermes/react-omnia-map'")
-  .replace("from '@/stories/sample-data'", "from '@/stories/sample-data'")}`
+  .replace("from '@/stories/sample-data'", "from './sample-data'")}`
 
 export const ReferenceLayers: StoryObj<ReferenceLayersArgs> = {
   parameters: {
