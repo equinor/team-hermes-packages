@@ -18,7 +18,7 @@ public static class HermesServiceNowExtensions
     {
         ArgumentNullException.ThrowIfNull(builder);
 
-        if (!builder.TryEnableModule<ServiceNowModule>())
+        if (!builder.TryAddModule(HermesModule.ServiceNowIntegration))
         {
             return builder; // already enabled
         }

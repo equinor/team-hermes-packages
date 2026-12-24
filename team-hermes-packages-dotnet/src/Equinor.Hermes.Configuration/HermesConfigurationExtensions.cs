@@ -1,6 +1,4 @@
-﻿using Azure.Extensions.AspNetCore.Configuration.Secrets;
-using Azure.Identity;
-using Azure.Security.KeyVault.Secrets;
+﻿using Equinor.Hermes.Configuration.Providers;
 using Equinor.Hermes.Core;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -21,27 +19,40 @@ public static class HermesConfigurationExtensions
         var options = new HermesConfigurationOptions();
         configure?.Invoke(options);
 
+        EnsureDefaultSources(options);
         ApplySources(builder, options);
 
-        var sectionName = string.IsNullOrWhiteSpace(options.SectionName)
-            ? typeof(T).Name
-            : options.SectionName;
-
-        var section = builder.Configuration.GetSection(sectionName);
+        var sectionNames = ResolveSectionNames<T>(options).ToArray();
         var settings = new T();
 
-        if (section.Exists())
+        // 1) Bind root first -> supports keys without section (e.g. AzureSqlConnectionString)
+        builder.Configuration.Bind(settings);
+
+        // 2) Bind section(s) after -> section values override root values
+        var anySectionFound = false;
+
+        foreach (var sectionName in sectionNames)
         {
-            section.Bind(settings, options.ConfigureBinder ?? (_ => { }));
+            var section = builder.Configuration.GetSection(sectionName);
+            if (!section.Exists())
+            {
+                continue;
+            }
+
+            section.Bind(settings);
+            anySectionFound = true;
         }
-        else if (options.Required)
+
+        if (!anySectionFound && options.Required)
         {
             throw new InvalidOperationException(
-                $"Configuration section '{sectionName}' was not found for type '{typeof(T).FullName}'.");
+                $"None of the configuration sections [{string.Join(", ", sectionNames)}] were found for type '{typeof(T).FullName}'.");
         }
-        else
+
+        if (!anySectionFound)
         {
-            builder.Warnings.Add($"Optional section '{sectionName}' was not found.");
+            builder.Warnings.Add(
+                $"Optional configuration sections [{string.Join(", ", sectionNames)}] were not found. Root keys were still considered.");
         }
 
         builder.Services.AddSingleton(settings);
@@ -50,55 +61,49 @@ public static class HermesConfigurationExtensions
         return builder;
     }
 
+    private static void EnsureDefaultSources(HermesConfigurationOptions options)
+    {
+        if (options.Providers.Count == 0)
+        {
+            options.Providers.Add(new AppSettingsConfigProvider
+            {
+                FileName = "appsettings.json",
+                Optional = true,
+                ReloadOnChange = true
+            });
+        }
+    }
+
+    private static IEnumerable<string> ResolveSectionNames<T>(HermesConfigurationOptions options)
+    {
+        var sections = options.Providers
+            .OfType<ISectionConfigProvider>()
+            .Where(s => s.Enabled && !string.IsNullOrWhiteSpace(s.SectionName))
+            .Select(s => s.SectionName!.Trim())
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        if (sections.Count == 0)
+        {
+            sections.Add(typeof(T).Name);
+        }
+
+        return sections;
+    }
+
     private static void ApplySources(IHermesServiceBuilder builder, HermesConfigurationOptions options)
     {
         if (builder.Configuration is not IConfigurationManager manager)
         {
-            return;
+            throw new InvalidOperationException(
+                "Custom sources require IConfigurationManager (mutable configuration).");
         }
 
-        foreach (var file in options.AdditionalJsonFiles.Where(x => !string.IsNullOrWhiteSpace(x)))
+        var context = new ConfigurationProviderContext(manager, builder.Warnings);
+
+        foreach (var source in options.Providers.Where(s => s.Enabled))
         {
-            manager.AddJsonFile(file, optional: true, reloadOnChange: true);
+            source.Apply(context);
         }
-
-        if (!options.Azure.Enabled)
-        {
-            return;
-        }
-
-        var credential = options.Azure.Credential ?? new DefaultAzureCredential();
-
-        var appConfigEndpoints = options.Azure.AppConfigurationEndpoints
-            .Concat(ReadArray(manager, options.Azure.AppConfigEndpointsKey))
-            .Concat(ReadSingle(manager, options.Azure.AppConfigEndpointKey))
-            .Where(x => !string.IsNullOrWhiteSpace(x))
-            .Distinct(StringComparer.OrdinalIgnoreCase);
-
-        foreach (var endpoint in appConfigEndpoints)
-        {
-            manager.AddAzureAppConfiguration(x => x.Connect(new Uri(endpoint), credential));
-        }
-
-        var keyVaultUris = options.Azure.KeyVaultUris
-            .Concat(ReadArray(manager, options.Azure.KeyVaultUrisKey))
-            .Concat(ReadSingle(manager, options.Azure.KeyVaultUriKey))
-            .Where(x => !string.IsNullOrWhiteSpace(x))
-            .Distinct(StringComparer.OrdinalIgnoreCase);
-
-        foreach (var uri in keyVaultUris)
-        {
-            var client = new SecretClient(new Uri(uri), credential);
-            manager.AddAzureKeyVault(client, new KeyVaultSecretManager());
-        }
-    }
-
-    private static IEnumerable<string> ReadArray(IConfiguration config, string key) =>
-        config.GetSection(key).Get<string[]>() ?? [];
-
-    private static IEnumerable<string> ReadSingle(IConfiguration config, string key)
-    {
-        var value = config[key];
-        return string.IsNullOrWhiteSpace(value) ? Array.Empty<string>() : new[] { value.Trim() };
     }
 }

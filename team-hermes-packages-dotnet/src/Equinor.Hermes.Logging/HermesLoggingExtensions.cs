@@ -1,5 +1,6 @@
 ﻿using Equinor.Hermes.Core;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 
 namespace Equinor.Hermes.Logging;

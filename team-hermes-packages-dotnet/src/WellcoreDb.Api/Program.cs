@@ -1,59 +1,54 @@
 using Equinor.Hermes.Configuration;
+using Equinor.Hermes.Configuration.Providers;
 using Equinor.Hermes.Core;
 using Equinor.Hermes.Integration.ServiceNow;
 using Equinor.Hermes.Logging;
 
-namespace WellcoreDb.Api
+namespace WellcoreDb.Api;
+
+public class Program
 {
-    public class Program
+    public static void Main(string[] args)
     {
-        public static void Main(string[] args)
-        {
-            var builder = WebApplication.CreateBuilder(args);
+        var builder = WebApplication.CreateBuilder(args);
 
-            // Add services to the container.
-            builder.Services.AddAuthorization();
+        builder.Services.AddAuthorization();
+        builder.Services.AddOpenApi();
 
-            // Learn more about configuring OpenAPI at https://aka.ms/aspnet/openapi
-            builder.Services.AddOpenApi();
-
-            builder.Services
-                .AddHermes(builder.Configuration, builder.Environment)
-                .WithConfiguration<AppConfiguration>("AppConfiguration")
-                .WithLogging()
-                .WithServiceNowIntegration("ServiceNow");
-                //.Build();
-
-            var app = builder.Build();
-
-            // Configure the HTTP request pipeline.
-            if (app.Environment.IsDevelopment())
+        builder.Services
+            .AddHermes(builder.Configuration, builder.Environment)
+            .WithConfiguration<AppConfiguration>(o =>
             {
-                app.MapOpenApi();
-            }
+                o.Providers.Add(new AppSettingsConfigProvider
+                {
+                    FileName = "appsettings.json",
+                    SectionName = "MyAppConfiguration"
+                });
 
-            app.UseAuthorization();
+                o.Providers.Add(new AzureAppConfigProvider
+                {
+                    SectionName = "wellcoredb",
+                });
 
-            var summaries = new[]
-            {
-                "Freezing", "Bracing", "Chilly", "Cool", "Mild", "Warm", "Balmy", "Hot", "Sweltering", "Scorching"
-            };
-
-            app.MapGet("/weatherforecast", (HttpContext httpContext) =>
-            {
-                var forecast = Enumerable.Range(1, 5).Select(index =>
-                    new WeatherForecast
-                    {
-                        Date = DateOnly.FromDateTime(DateTime.Now.AddDays(index)),
-                        TemperatureC = Random.Shared.Next(-20, 55),
-                        Summary = summaries[Random.Shared.Next(summaries.Length)]
-                    })
-                    .ToArray();
-                return forecast;
+                o.Providers.Add(new AzureKeyVaultConfigProvider
+                {
+                    SectionName = "shared"
+                });
             })
-            .WithName("GetWeatherForecast");
+            .WithLogging()
+            .WithServiceNowIntegration("ServiceNow")
+            .Build();
 
-            app.Run();
+        var app = builder.Build();
+
+        if (app.Environment.IsDevelopment())
+        {
+            app.MapOpenApi();
         }
+
+        AppConfiguration appConfig = app.Services.GetRequiredService<AppConfiguration>();
+
+        app.UseAuthorization();
+        app.Run();
     }
 }
